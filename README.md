@@ -71,6 +71,9 @@ cargo run --release -p ferrovelo-sim -- --maps maps --lat 47.141 --lon 9.521 \
   --zoom 15 --bearing 45 -o sim/out/ride-map.png
 ```
 
+To use the maps on the device, format a microSD card as FAT32 and copy the
+output directory to it as `MAPS` (so the card holds `MAPS/6/<x>/<y>.fvm`).
+
 Firmware (needs [`espup`](https://github.com/esp-rs/espup) and
 [`espflash`](https://github.com/esp-rs/espflash)):
 

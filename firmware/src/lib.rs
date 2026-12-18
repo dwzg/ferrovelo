@@ -2,6 +2,9 @@
 
 #![no_std]
 
+extern crate alloc;
+
 pub mod board;
 pub mod display;
 pub mod gnss;
+pub mod storage;

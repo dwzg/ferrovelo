@@ -45,8 +45,11 @@ embedded-graphics = "0.8.2"
 embassy-sync = "0.8.0"
 embedded-hal = "1.0.0"
 embedded-hal-bus = "0.3.0"
+embedded-sdmmc = { version = "0.10.0", default-features = false, features = ["log"] }
 ferrovelo-core = { path = "../crates/ferrovelo-core" }
 ferrovelo-drivers = { path = "../crates/ferrovelo-drivers" }
+ferrovelo-map = { path = "../crates/ferrovelo-map" }
+ferrovelo-render = { path = "../crates/ferrovelo-render" }
 static_cell      = "2.1.1"
 
 

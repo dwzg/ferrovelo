@@ -13,12 +13,17 @@ use alloc::vec;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
 use embedded_hal_bus::i2c::RefCellDevice;
+use embedded_hal_bus::spi::ExclusiveDevice;
+use embedded_sdmmc::SdCard;
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
+use esp_hal::delay::Delay;
 use esp_hal::dma_tx_buffer;
 use esp_hal::gpio::{Level, Output, OutputConfig};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c};
 use esp_hal::lcd_cam::{LcdCam, lcd::i8080::I8080};
+use esp_hal::spi::Mode as SpiMode;
+use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
 use esp_hal::uart::Uart;
@@ -33,7 +38,10 @@ use ferrovelo_drivers::tps65185::Tps65185;
 use ferrovelo_firmware::board::{expander, i2c_addr};
 use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
 use ferrovelo_firmware::gnss;
-use log::{error, info};
+use ferrovelo_firmware::storage::MapStore;
+use ferrovelo_render::Renderer;
+use ferrovelo_render::viewport::{Viewport, World};
+use log::{error, info, warn};
 
 extern crate alloc;
 
@@ -43,6 +51,10 @@ esp_bootloader_esp_idf::esp_app_desc!();
 
 /// Partial updates between full (flashing) refreshes, to clear ghosting.
 const PARTIALS_PER_FULL: u32 = 20;
+/// Map zoom on the ride screen (≈ 1.6 m per pixel in central Europe).
+const MAP_ZOOM: f64 = 15.0;
+/// Below this speed (m/s) the GNSS course is unreliable.
+const MIN_SPEED_FOR_COURSE: f32 = 1.5;
 /// Local time zone for the clock. TODO: make configurable.
 const ZONE: Zone = Zone::CET;
 
@@ -121,6 +133,43 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(gnss::run(uart).unwrap());
     let mut fixes = gnss::FIX.receiver().unwrap();
 
+    // SD card on the SPI bus it shares with LoRa; LoRa's CS stays high.
+    let _lora_cs = Output::new(p.GPIO46, Level::High, OutputConfig::default());
+    let spi = Spi::new(
+        p.SPI2,
+        SpiConfig::default()
+            .with_frequency(Rate::from_khz(400))
+            .with_mode(SpiMode::_0),
+    )
+    .unwrap()
+    .with_sck(p.GPIO14)
+    .with_mosi(p.GPIO13)
+    .with_miso(p.GPIO21);
+    let sd_cs = Output::new(p.GPIO12, Level::High, OutputConfig::default());
+    let card = SdCard::new(
+        ExclusiveDevice::new(spi, sd_cs, Delay::new()).unwrap(),
+        Delay::new(),
+    );
+    let mut maps = match card.num_bytes() {
+        Ok(bytes) => {
+            info!("SD card: {} MB", bytes / 1_000_000);
+            // Identification needs ≤ 400 kHz; data transfer can go much faster.
+            card.spi(|dev| {
+                dev.bus_mut()
+                    .apply_config(&SpiConfig::default().with_frequency(Rate::from_mhz(20)))
+            })
+            .unwrap();
+            MapStore::open(card)
+                .inspect_err(|e| warn!("no maps on SD card: {e:?}"))
+                .ok()
+        }
+        Err(e) => {
+            warn!("no SD card: {e:?}");
+            None
+        }
+    };
+    let mut renderer = Renderer::new();
+
     match panel.temperature() {
         Ok(t) => info!("panel temperature {t} °C"),
         Err(e) => error!("PMIC not responding: {e:?}"),
@@ -142,6 +191,8 @@ async fn main(spawner: Spawner) -> ! {
         ..Default::default()
     };
     let mut partials = 0;
+    let mut bearing = 0.0f64;
+    let mut position = None;
     loop {
         if let Some(fix) = fixes.try_get() {
             data.gps = match fix.kind {
@@ -150,13 +201,45 @@ async fn main(spawner: Spawner) -> ! {
                 FixKind::Fix3d => GpsFix::Fix3d,
             };
             data.speed_dkmh = fix.speed_mps.map_or(0, |v| (v * 36.0) as u16);
+            position = fix.position;
+            // Course is noise at walking pace; keep the last good one.
+            if let (Some(v), Some(c)) = (fix.speed_mps, fix.course_deg)
+                && v > MIN_SPEED_FOR_COURSE
+            {
+                bearing = c as f64;
+            }
             if let Some(t) = fix.time {
                 data.clock = ZONE.local_hm(&t);
             }
         }
 
         let start = esp_hal::time::Instant::now();
-        ride::draw(&mut Framebuffer::new(&mut next, Rotation::Portrait), &data, ride::placeholder_map).unwrap();
+        let draw_map = |fb: &mut Framebuffer, area| match (maps.as_mut(), position) {
+            (Some(store), Some(pos)) => {
+                let view = Viewport::heading_up(
+                    World::from_e7(pos.lat_e7, pos.lon_e7),
+                    MAP_ZOOM,
+                    bearing,
+                    area,
+                );
+                let t = esp_hal::time::Instant::now();
+                let stats = renderer.render(fb, &view, store)?;
+                info!(
+                    "map: {} tiles, {} features in {} ms",
+                    stats.tiles,
+                    stats.features,
+                    t.elapsed().as_millis()
+                );
+                Ok(())
+            }
+            _ => ride::placeholder_map(fb, area),
+        };
+        ride::draw(
+            &mut Framebuffer::new(&mut next, Rotation::Portrait),
+            &data,
+            draw_map,
+        )
+        .unwrap();
         info!("ride screen rendered in {} ms", start.elapsed().as_millis());
 
         let mode = if partials == 0 {
