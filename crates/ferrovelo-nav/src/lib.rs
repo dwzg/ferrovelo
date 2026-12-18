@@ -43,6 +43,7 @@ impl Status {
             distance_m,
             remaining_m: self.remaining_m,
             off_route: self.off_route,
+            street: Default::default(),
         }
     }
 }

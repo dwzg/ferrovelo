@@ -15,8 +15,10 @@ use embedded_graphics::prelude::*;
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::geo::LatLon;
 use ferrovelo_core::sensors::Readings;
-use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
-use ferrovelo_core::ui::{sleep, test_pattern};
+use ferrovelo_core::ui::drawer::ClimbView;
+use ferrovelo_core::ui::ride::{self, GpsFix, Page, RideData};
+use ferrovelo_core::ui::screens::{self, Check, ReadyItem};
+use ferrovelo_core::ui::{Name, sleep, test_pattern};
 use ferrovelo_nav::{Route, Tracker};
 use ferrovelo_render::Renderer;
 use ferrovelo_render::viewport::{Viewport, World};
@@ -71,9 +73,25 @@ struct Args {
     /// With `--group`: the n-th other rider (from 1) asks the group to wait.
     #[arg(long)]
     wait: Option<usize>,
-    /// This rider's own call to the group, shown in the status bar.
+    /// This rider's own call to the group, shown in the drawer.
     #[arg(long, value_enum)]
     calling: Option<CallArg>,
+    /// Ride screen: which page.
+    #[arg(long, value_enum, default_value_t = PageArg::Data)]
+    page: PageArg,
+    /// Ride screen: the rider is on a climb (shown in the drawer).
+    #[arg(long)]
+    climb: bool,
+    /// With `--gpx`: the street name of the next turn.
+    #[arg(long)]
+    street: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum PageArg {
+    Data,
+    Map,
+    Group,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -92,6 +110,14 @@ enum Screen {
     TestPattern,
     /// What the panel shows while the board sleeps.
     Sleep,
+    /// After waking: the checklist and how to start.
+    Ready,
+    /// After saving a ride.
+    Summary,
+    /// The countdown after holding CALL for SOS.
+    SosCountdown,
+    /// Another rider called SOS.
+    SosReceived,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -145,7 +171,11 @@ fn main() -> anyhow::Result<()> {
             .last()
             .expect("three updates");
         eprintln!("status: {status:?}");
-        nav = Some(status.panel());
+        let mut panel = status.panel();
+        if let Some(street) = &args.street {
+            panel.street = Name::new(street);
+        }
+        nav = Some(panel);
         me = pos;
         route_for_group = Some(tracker_route(&bytes)?);
         center = World::from_e7(pos.lat_e7, pos.lon_e7);
@@ -204,6 +234,17 @@ fn main() -> anyhow::Result<()> {
                 speed_dkmh: 274,
                 distance_m: 42_195,
                 moving_time_s: 5_430,
+                ascent_m: 512,
+                paused: false,
+                climb: args.climb.then_some(ClimbView {
+                    index: 2,
+                    count: 4,
+                    to_top_m: 2_400,
+                    ascent_left_m: 186,
+                    grade_pct: 8,
+                    ahead: [8, 9, 12, 6, 4],
+                    into_block_m: 40,
+                }),
                 clock: (14, 7),
                 battery_pct: 83,
                 gps: GpsFix::Fix3d,
@@ -221,7 +262,12 @@ fn main() -> anyhow::Result<()> {
                     CallArg::Sos => ferrovelo_group::Call::Sos,
                 }),
             };
-            ride::draw(&mut fb, &data, render_map)
+            let page = match args.page {
+                PageArg::Data => Page::Data,
+                PageArg::Map => Page::Map,
+                PageArg::Group => Page::Group,
+            };
+            ride::draw(&mut fb, &data, page, render_map)
         }
         Screen::Map => {
             let area = fb.bounding_box();
@@ -232,6 +278,7 @@ fn main() -> anyhow::Result<()> {
             &mut fb,
             &sleep::SleepScreen {
                 battery_pct: 64,
+                since: Some((18, 42)),
                 ride: Some(sleep::RideSummary {
                     distance_m: 42_195,
                     moving_time_s: 5_430,
@@ -239,6 +286,77 @@ fn main() -> anyhow::Result<()> {
                 }),
             },
         ),
+        Screen::Ready => {
+            let status = ferrovelo_core::ui::kit::Status {
+                clock: (8, 41),
+                battery_pct: 97,
+                gps_fix: true,
+                ..Default::default()
+            };
+            screens::draw_ready(
+                &mut fb,
+                &status,
+                &[
+                    ReadyItem {
+                        name: "GPS",
+                        check: Check::Ok,
+                        detail: "3D fix, 11 satellites",
+                    },
+                    ReadyItem {
+                        name: "SENSORS",
+                        check: Check::Ok,
+                        detail: "Heart rate, power",
+                    },
+                    ReadyItem {
+                        name: "ROUTE",
+                        check: Check::Ok,
+                        detail: "Sunday loop, 84 km, 1240 m up",
+                    },
+                    ReadyItem {
+                        name: "MAP",
+                        check: Check::Ok,
+                        detail: "Covers this area",
+                    },
+                    ReadyItem {
+                        name: "GROUP",
+                        check: Check::Waiting,
+                        detail: "Listening, 3 riders heard",
+                    },
+                ],
+            )
+        }
+        Screen::Summary => {
+            let status = ferrovelo_core::ui::kit::Status {
+                clock: (16, 12),
+                battery_pct: 64,
+                gps_fix: true,
+                ..Default::default()
+            };
+            // A made-up profile: two climbs.
+            let profile: Vec<i16> = (0..200)
+                .map(|i| {
+                    let x = i as f32 / 200.0;
+                    (430.0
+                        + 260.0 * (-(x - 0.3).powi(2) / 0.01).exp()
+                        + 180.0 * (-(x - 0.72).powi(2) / 0.006).exp()
+                        + 12.0 * (x * 40.0).sin()) as i16
+                })
+                .collect();
+            screens::draw_summary(
+                &mut fb,
+                &status,
+                &screens::Summary {
+                    distance_m: 84_312,
+                    moving_time_s: 3 * 3600 + 21 * 60,
+                    ascent_m: 1_240,
+                    max_speed_dkmh: 623,
+                    profile: &profile,
+                    resume_min: Some(10),
+                },
+            )
+        }
+        Screen::SosCountdown => screens::draw_sos_countdown(&mut fb, 4),
+        Screen::SosReceived => screens::draw_sos_received(&mut fb, "ANN", 1_240.0, -35.0, 12),
     }
     .expect("framebuffer drawing is infallible");
     eprintln!(

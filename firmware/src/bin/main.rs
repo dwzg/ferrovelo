@@ -37,7 +37,7 @@ use ferrovelo_core::gnss::{Fix, FixKind, UtcTime};
 use ferrovelo_core::record::{Log, MOVING_MPS, Recorder, Sample};
 use ferrovelo_core::sensors::Paired;
 use ferrovelo_core::time::Zone;
-use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
+use ferrovelo_core::ui::ride::{self, GpsFix, Page, RideData};
 use ferrovelo_core::ui::sleep::{self, RideSummary, SleepScreen};
 use ferrovelo_core::ui::test_pattern;
 use ferrovelo_drivers::bq27220::Bq27220;
@@ -87,6 +87,10 @@ const PROBE: bool = false;
 const DEMO_RIDE: bool = false;
 /// Seconds between screen updates.
 const REDRAW_SECS: u32 = 5;
+/// MAIN held this long puts the board to sleep; a shorter press turns the page.
+const SLEEP_HOLD_MS: u64 = 2000;
+/// Presses shorter than this are contact bounce.
+const BOUNCE_MS: u64 = 30;
 /// Local time zone for the clock. TODO: make configurable.
 const ZONE: Zone = Zone::CET;
 /// Standing still, the map stays put until the position moves this far (m).
@@ -407,25 +411,53 @@ async fn main(spawner: Spawner) -> ! {
     let mut ride: Option<RideFiles> = None;
     let demo_start = esp_hal::time::Instant::now();
     let mut last_view: Option<(LatLon, f64)> = None;
-    // BOOT: held to go to sleep (and pressed to wake, see `power`). Armed
-    // only once seen released, so the wake press does not count.
+    // BOOT ("MAIN" on the enclosure): pressed for the next page, held to
+    // go to sleep (and pressed to wake, see `power`). Armed only once seen
+    // released, so the wake press does not count.
     let boot_button = Input::new(p.GPIO0, InputConfig::default().with_pull(Pull::Up));
     let mut button_armed = false;
-    let mut button_ticks = 0u32;
+    let mut pressed_at: Option<u64> = None;
+    let mut sleep_requested = false;
+    let mut page = Page::Data;
+    let mut page_changed = false;
+    let mut clock_known = false;
     let mut last_moving = 0u32;
-    let mut last_drawn: Option<(RideData, Option<(LatLon, f64)>)> = None;
+    // What the last full draw showed: data, page and map view.
+    type Drawn = (RideData, Page, Option<(LatLon, f64)>);
+    let mut last_drawn: Option<Drawn> = None;
     // The side button's calls to the group (wait, SOS).
     let mut calls = ferrovelo_group::Calls::default();
     let mut call_changed = false;
     loop {
-        // The first pass draws at once; then one pass a second. In a group
-        // ride the side button is read every 50 ms meanwhile, and a new call
-        // is drawn at once.
+        // The first pass draws at once; then one pass a second. Meanwhile
+        // the buttons are read every 50 ms, and a new page or call is drawn
+        // at once.
         if ticks > 0 {
             let tick_at = embassy_time::Instant::now() + Duration::from_secs(1);
-            while in_group && !call_changed && embassy_time::Instant::now() < tick_at {
+            while !call_changed
+                && !page_changed
+                && !sleep_requested
+                && embassy_time::Instant::now() < tick_at
+            {
                 Timer::after(Duration::from_millis(50)).await;
                 let now = embassy_time::Instant::now().as_millis();
+                match (boot_button.is_low(), pressed_at) {
+                    (true, None) if button_armed => pressed_at = Some(now),
+                    (true, Some(t)) if now - t >= SLEEP_HOLD_MS => sleep_requested = true,
+                    (false, Some(t)) => {
+                        pressed_at = None;
+                        if now - t >= BOUNCE_MS {
+                            page = page.next(in_group);
+                            page_changed = true;
+                            info!("page {page:?}");
+                        }
+                    }
+                    (false, None) => button_armed = true,
+                    _ => {}
+                }
+                if !in_group {
+                    continue;
+                }
                 if let Ok(level) = panel.expander().get(expander::BUTTON) {
                     let before = calls.current(now);
                     calls.button(!level, now);
@@ -436,7 +468,7 @@ async fn main(spawner: Spawner) -> ! {
                     }
                 }
             }
-            if !call_changed {
+            if !call_changed && !page_changed && !sleep_requested {
                 Timer::at(tick_at).await;
             }
         }
@@ -505,6 +537,7 @@ async fn main(spawner: Spawner) -> ! {
         let stats = recorder.stats();
         data.distance_m = stats.distance_m as u32;
         data.moving_time_s = stats.moving_s;
+        data.ascent_m = stats.ascent_m as u32;
         data.recording = ride.is_some();
         if let Some(fix) = fixes.try_changed() {
             data.gps = match fix.kind {
@@ -526,6 +559,7 @@ async fn main(spawner: Spawner) -> ! {
             }
             if let Some(t) = fix.time {
                 data.clock = ZONE.local_hm(&t);
+                clock_known = true;
                 storage::set_clock(&t);
             }
             if let (Some(t), Some(pos), true) =
@@ -568,20 +602,14 @@ async fn main(spawner: Spawner) -> ! {
                 group::view(me, mpp as f32, bearing as f32)
             });
         }
-        // Sleep: BOOT held for two ticks, or no movement for a long time
-        // while running on the battery (not on the desk on USB).
-        if boot_button.is_high() {
-            button_armed = true;
-            button_ticks = 0;
-        } else if button_armed {
-            button_ticks += 1;
-        }
+        // Sleep: BOOT held, or no movement for a long time while running on
+        // the battery (not on the desk on USB).
         if data.speed_dkmh > 0 {
             last_moving = ticks;
         }
         let on_battery = battery.is_some_and(|b| b.average_ma < 0);
         let idle = on_battery && ticks - last_moving >= AUTO_SLEEP_SECS;
-        if button_ticks >= 2 || idle {
+        if sleep_requested || idle {
             info!("going to sleep ({})", if idle { "idle" } else { "button" });
             let summary = ride.as_mut().map(|r| {
                 let stats = recorder.stats();
@@ -598,6 +626,7 @@ async fn main(spawner: Spawner) -> ! {
                 &mut Framebuffer::new(&mut next, Rotation::Portrait),
                 &SleepScreen {
                     battery_pct: data.battery_pct,
+                    since: clock_known.then_some(data.clock),
                     ride: summary,
                 },
             )
@@ -608,14 +637,19 @@ async fn main(spawner: Spawner) -> ! {
         }
         let redraw = ticks.is_multiple_of(REDRAW_SECS);
         ticks += 1;
-        // A new call: redraw only the status bar over what is shown, with
-        // a quick partial update (black and white, so it stays clean).
-        if call_changed && let Some((drawn, _)) = last_drawn.as_mut() {
+        // A new call: redraw only the bottom band (the drawer) over what is
+        // shown, with a quick partial update (black and white, so it stays
+        // clean).
+        if call_changed && let Some((drawn, drawn_page, _)) = last_drawn.as_mut() {
             call_changed = false;
             let start = esp_hal::time::Instant::now();
             next.copy_from_slice(&shown);
-            ride::draw_status_bar(&mut Framebuffer::new(&mut next, Rotation::Portrait), &data)
-                .unwrap();
+            ride::draw_bottom(
+                &mut Framebuffer::new(&mut next, Rotation::Portrait),
+                &data,
+                *drawn_page,
+            )
+            .unwrap();
             drawn.calling = data.calling;
             show(&mut panel, &mut shown, &next, UpdateMode::Partial, waveform);
             info!("call shown in {} ms", start.elapsed().as_millis());
@@ -623,7 +657,10 @@ async fn main(spawner: Spawner) -> ! {
             continue;
         }
         call_changed = false;
-        if !redraw {
+        // A new page is a natural moment for a full, clean refresh.
+        let new_page = page_changed;
+        page_changed = false;
+        if !redraw && !new_page {
             continue;
         }
 
@@ -645,10 +682,10 @@ async fn main(spawner: Spawner) -> ! {
         };
         let view_at = anchored.map(|p| (p, bearing)).or_else(preview);
         // Nothing on screen would change: skip drawing and the panel update.
-        if last_drawn == Some((data, view_at)) {
+        if last_drawn == Some((data, page, view_at)) {
             continue;
         }
-        last_drawn = Some((data, view_at));
+        last_drawn = Some((data, page, view_at));
         last_view = view_at;
         let draw_map = |fb: &mut Framebuffer, area| match (maps.as_mut(), view_at) {
             (Some(store), Some((pos, heading))) => {
@@ -675,11 +712,18 @@ async fn main(spawner: Spawner) -> ! {
         ride::draw(
             &mut Framebuffer::new(&mut next, Rotation::Portrait),
             &data,
+            page,
             draw_map,
         )
         .unwrap();
-        info!("ride screen rendered in {} ms", start.elapsed().as_millis());
+        info!(
+            "{page:?} page rendered in {} ms",
+            start.elapsed().as_millis()
+        );
 
+        if new_page {
+            partials = 0;
+        }
         let mode = if partials == 0 {
             UpdateMode::Full
         } else {

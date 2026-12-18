@@ -1,13 +1,10 @@
-//! Navigation panel: the next turn, distance to it, and distance left.
-//! Drawn across the top of the map.
+//! Navigation state as the UI shows it, the turn arrows and the warning
+//! sign. The turn itself is drawn in the drawer (see `drawer`).
 
-use embedded_graphics::mono_font::{MonoTextStyle, ascii::FONT_10X20};
 use embedded_graphics::pixelcolor::Gray4;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle, Triangle};
-use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
 
-use super::segment::{self, SegmentStyle};
 use crate::fmt_buf;
 
 /// What the arrow shows. Mirrors the navigation crate's turn kinds, plus
@@ -48,77 +45,12 @@ pub struct NavPanel {
     pub distance_m: f32,
     pub remaining_m: f32,
     pub off_route: bool,
-}
-
-pub const PANEL_H: u32 = 96;
-
-/// Draws the panel along the top edge of `area`.
-pub fn draw<D>(target: &mut D, area: &Rectangle, nav: &NavPanel) -> Result<(), D::Error>
-where
-    D: DrawTarget<Color = Gray4>,
-{
-    let panel = Rectangle::new(area.top_left, Size::new(area.size.width, PANEL_H));
-    let invert = nav.off_route;
-    let (bg, fg) = if invert {
-        (Gray4::BLACK, Gray4::WHITE)
-    } else {
-        (Gray4::WHITE, Gray4::BLACK)
-    };
-    panel
-        .into_styled(PrimitiveStyle::with_fill(bg))
-        .draw(target)?;
-    let bottom = panel.top_left.y + PANEL_H as i32;
-    Line::new(
-        Point::new(panel.top_left.x, bottom),
-        Point::new(panel.top_left.x + panel.size.width as i32, bottom),
-    )
-    .into_styled(PrimitiveStyle::with_stroke(Gray4::BLACK, 3))
-    .draw(target)?;
-
-    let x0 = panel.top_left.x;
-    let y0 = panel.top_left.y;
-    let label = MonoTextStyle::new(&FONT_10X20, fg);
-
-    // Icon box.
-    let icon_c = Point::new(x0 + PANEL_H as i32 / 2 + 4, y0 + PANEL_H as i32 / 2);
-    if invert {
-        draw_warning(target, icon_c, PANEL_H as i32 - 24, fg)?;
-    } else {
-        draw_icon(target, icon_c, PANEL_H as i32 - 24, nav.icon, fg)?;
-    }
-
-    // Distance to the turn, big.
-    let (value, unit) = distance_parts(nav.distance_m);
-    let style = SegmentStyle::with_height(56, fg);
-    let vx = x0 + PANEL_H as i32 + 12;
-    let vy = y0 + (PANEL_H as i32 - 56) / 2;
-    let w = segment::draw(target, value.as_str(), Point::new(vx, vy), &style)?;
-    let bottom_text = TextStyleBuilder::new().baseline(Baseline::Bottom).build();
-    Text::with_text_style(
-        unit,
-        Point::new(vx + w as i32 + 8, vy + 56),
-        label,
-        bottom_text,
-    )
-    .draw(target)?;
-
-    // Remaining distance, right-aligned.
-    let right = TextStyleBuilder::new()
-        .alignment(Alignment::Right)
-        .baseline(Baseline::Top)
-        .build();
-    let rx = x0 + panel.size.width as i32 - 12;
-    let caption = if invert { "OFF ROUTE" } else { "to go" };
-    Text::with_text_style(caption, Point::new(rx, y0 + 16), label, right).draw(target)?;
-    let (rv, ru) = distance_parts(nav.remaining_m);
-    let remaining = fmt_buf!(16, "{} {}", rv.as_str(), ru);
-    Text::with_text_style(remaining.as_str(), Point::new(rx, y0 + 52), label, right)
-        .draw(target)?;
-    Ok(())
+    /// The street to turn into, when the map knows it.
+    pub street: super::Name<32>,
 }
 
 /// "350" "m", "1.2" "km", "12" "km".
-fn distance_parts(m: f32) -> (crate::ui::StrBuf<8>, &'static str) {
+pub(crate) fn distance_parts(m: f32) -> (crate::ui::StrBuf<8>, &'static str) {
     let m = if m.is_finite() { m.max(0.0) } else { 0.0 };
     if m < 1000.0 {
         // Round to 10 m: GNSS is not more precise than that anyway.
@@ -132,7 +64,12 @@ fn distance_parts(m: f32) -> (crate::ui::StrBuf<8>, &'static str) {
 }
 
 /// A warning sign: an outlined triangle with an exclamation mark.
-fn draw_warning<D>(target: &mut D, c: Point, size: i32, color: Gray4) -> Result<(), D::Error>
+pub(crate) fn draw_warning<D>(
+    target: &mut D,
+    c: Point,
+    size: i32,
+    color: Gray4,
+) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
 {
@@ -156,7 +93,7 @@ where
 
 /// A turn arrow: a stem from the bottom to the centre, then a shaft out at
 /// the turn angle, ending in an arrow head.
-fn draw_icon<D>(
+pub(crate) fn draw_icon<D>(
     target: &mut D,
     c: Point,
     size: i32,

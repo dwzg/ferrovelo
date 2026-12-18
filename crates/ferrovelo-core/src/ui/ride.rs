@@ -1,12 +1,20 @@
-//! The main ride screen: status bar, map viewport and ride values.
+//! The ride pages, which MAIN steps through: data, map and group.
+//!
+//! Every page shares one grid (see `docs/ui-design.md`): the status row on
+//! top, the page body, and a bottom band where the [`Drawer`] appears when
+//! there is something to show and the page's lowest-priority fields sit
+//! otherwise. Fields come from a ranked list: fields without a value (no
+//! sensor) drop out and the next ones move up, so the layout is always
+//! full and never hand-tuned.
 
-use embedded_graphics::mono_font::{MonoTextStyle, ascii::FONT_10X20};
 use embedded_graphics::pixelcolor::Gray4;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{Circle, Line, PrimitiveStyle, Rectangle, Triangle};
-use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
+use embedded_graphics::primitives::{PrimitiveStyle, Rectangle, Triangle};
 
-use super::segment::{self, SegmentStyle};
+use super::StrBuf;
+use super::drawer::{self, ClimbView, Drawer};
+use super::font::{self, Align, VAlign};
+use super::kit::{self, DRAWER_TOP, MARGIN, STATUS_H, Status};
 use crate::fmt_buf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -17,38 +25,193 @@ pub enum GpsFix {
     Fix3d,
 }
 
-/// Everything the ride screen shows.
+/// Everything the ride pages show.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RideData {
     /// Current speed in 0.1 km/h.
     pub speed_dkmh: u16,
     pub distance_m: u32,
     pub moving_time_s: u32,
+    pub ascent_m: u32,
     /// Local wall-clock time as (hours, minutes).
     pub clock: (u8, u8),
     pub battery_pct: u8,
     pub gps: GpsFix,
     /// A ride is being recorded: shown in the status bar.
     pub recording: bool,
-    /// Sensor values; `Some` while any sensor is connected, which adds a row
-    /// for power, cadence and heart rate.
+    pub paused: bool,
+    /// Sensor values; `Some` while any sensor is connected.
     pub sensors: Option<crate::sensors::Readings>,
-    /// Shown across the top of the map while following a route.
+    /// The next turn, while following a route.
     pub nav: Option<super::nav::NavPanel>,
+    /// The climb being ridden, if on one.
+    pub climb: Option<ClimbView>,
     /// Other riders, during a group ride.
     pub group: Option<super::group::GroupView>,
-    /// This rider's call to the group: replaces the status bar.
+    /// This rider's call to the group.
     pub calling: Option<super::group::Call>,
 }
 
-const STATUS_H: i32 = 44;
-const MARGIN: i32 = 16;
+/// The pages, in the order MAIN steps through them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Data,
+    Map,
+    Group,
+}
 
-/// Draws the ride screen. Laid out for portrait (540×960) but adapts its width.
-///
-/// `draw_map` fills the map area (given as a rectangle); the rider marker is
-/// drawn on top of it at [`map_anchor`]. Use [`placeholder_map`] without map data.
-pub fn draw<D, M>(target: &mut D, data: &RideData, draw_map: M) -> Result<(), D::Error>
+impl Page {
+    /// The pages available: the group page only in a group ride.
+    pub fn all(in_group: bool) -> &'static [Page] {
+        if in_group {
+            &[Page::Data, Page::Map, Page::Group]
+        } else {
+            &[Page::Data, Page::Map]
+        }
+    }
+
+    /// The page after this one, wrapping around.
+    pub fn next(self, in_group: bool) -> Page {
+        let pages = Page::all(in_group);
+        match pages.iter().position(|p| *p == self) {
+            Some(i) => pages[(i + 1) % pages.len()],
+            None => pages[0],
+        }
+    }
+}
+
+/// A value a data field can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Speed,
+    AvgSpeed,
+    Distance,
+    MovingTime,
+    Ascent,
+    Clock,
+    Power,
+    HeartRate,
+    Cadence,
+    ToGo,
+}
+
+/// The data page's fields, most important first: the first is the hero.
+pub const DATA_FIELDS: &[Field] = &[
+    Field::Speed,
+    Field::Power,
+    Field::HeartRate,
+    Field::Distance,
+    Field::MovingTime,
+    Field::Ascent,
+    Field::Cadence,
+    Field::AvgSpeed,
+    Field::ToGo,
+    Field::Clock,
+];
+
+/// The map page's fields: two above the map, two in the bottom band.
+pub const MAP_FIELDS: &[Field] = &[
+    Field::Speed,
+    Field::ToGo,
+    Field::Distance,
+    Field::MovingTime,
+    Field::Ascent,
+];
+
+type Shown = Option<(Field, StrBuf<12>)>;
+
+impl Field {
+    /// Label and unit.
+    pub fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Field::Speed => ("SPEED", "KM/H"),
+            Field::AvgSpeed => ("AVERAGE", "KM/H"),
+            Field::Distance => ("DISTANCE", "KM"),
+            Field::MovingTime => ("RIDE TIME", "H:MM"),
+            Field::Ascent => ("ASCENT", "M"),
+            Field::Clock => ("TIME", ""),
+            Field::Power => ("POWER", "W"),
+            Field::HeartRate => ("HEART", "BPM"),
+            Field::Cadence => ("CADENCE", "RPM"),
+            Field::ToGo => ("TO GO", "KM"),
+        }
+    }
+
+    /// The value as shown, or `None` when this ride has no such value (no
+    /// sensor, no route): the field then gives its place to the next.
+    pub fn value(self, d: &RideData) -> Option<StrBuf<12>> {
+        let tenths = |v: u32| fmt_buf!(12, "{}.{}", v / 10, v % 10);
+        let sensor = |v: Option<u16>| {
+            d.sensors
+                .map(|_| v.map_or_else(|| fmt_buf!(12, "--"), |v| fmt_buf!(12, "{}", v)))
+        };
+        let s = d.sensors.unwrap_or_default();
+        Some(match self {
+            Field::Speed => tenths(d.speed_dkmh as u32),
+            Field::AvgSpeed => {
+                let t = d.moving_time_s.max(1) as u64;
+                tenths((d.distance_m as u64 * 36 / t) as u32)
+            }
+            Field::Distance => tenths(d.distance_m / 100),
+            Field::MovingTime => {
+                let m = d.moving_time_s / 60;
+                fmt_buf!(12, "{}:{:02}", m / 60, m % 60)
+            }
+            Field::Ascent => fmt_buf!(12, "{}", d.ascent_m),
+            Field::Clock => fmt_buf!(12, "{:02}:{:02}", d.clock.0, d.clock.1),
+            Field::Power => return sensor(s.power_w),
+            Field::HeartRate => return sensor(s.heart_rate_bpm.map(u16::from)),
+            Field::Cadence => return sensor(s.cadence_rpm.map(u16::from)),
+            Field::ToGo => {
+                let m = d.nav?.remaining_m.max(0.0) as u32;
+                if m >= 100_000 {
+                    fmt_buf!(12, "{}", m / 1000)
+                } else {
+                    tenths(m / 100)
+                }
+            }
+        })
+    }
+}
+
+/// The first `N` fields of `list` that have a value.
+fn ranked<const N: usize>(list: &[Field], d: &RideData) -> [Shown; N] {
+    let mut vals = list.iter().filter_map(|f| f.value(d).map(|v| (*f, v)));
+    core::array::from_fn(|_| vals.next())
+}
+
+/// The status row for a page.
+pub fn status(data: &RideData, page: Page) -> Status {
+    let pages = Page::all(data.group.is_some());
+    Status {
+        clock: data.clock,
+        battery_pct: data.battery_pct,
+        recording: data.recording,
+        paused: data.paused,
+        gps_fix: data.gps != GpsFix::None,
+        riders: data.group.map(|g| g.riders().count() as u8),
+        warning: None,
+        page: (
+            pages.iter().position(|p| *p == page).unwrap_or(0) as u8,
+            pages.len() as u8,
+        ),
+    }
+}
+
+/// The bottom band, where the drawer and the last row of fields share
+/// the space.
+pub fn bottom_band(width: i32, height: i32) -> Rectangle {
+    Rectangle::new(
+        Point::new(0, DRAWER_TOP),
+        Size::new(width as u32, (height - DRAWER_TOP).max(0) as u32),
+    )
+}
+
+/// Draws a whole page. `draw_map` fills the map area on the map page (the
+/// rider marker goes on top, at [`map_anchor`]); use [`placeholder_map`]
+/// without map data.
+pub fn draw<D, M>(target: &mut D, data: &RideData, page: Page, draw_map: M) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
     M: FnOnce(&mut D, Rectangle) -> Result<(), D::Error>,
@@ -56,144 +219,212 @@ where
     let size = target.bounding_box().size;
     let (w, h) = (size.width as i32, size.height as i32);
     target.clear(Gray4::WHITE)?;
-
-    let thick = PrimitiveStyle::with_stroke(Gray4::BLACK, 3);
-
-    draw_status_bar(target, data)?;
-
-    // Portrait: map on top, values below. Landscape: map left, values right.
-    let content_top = STATUS_H + 2;
-    let portrait = h > w;
-    let map_side = if portrait { w } else { h - content_top };
-    let map = Rectangle::new(
-        Point::new(0, content_top),
-        Size::new(map_side as u32, map_side as u32),
-    );
-    let data_area = if portrait {
-        Rectangle::new(
-            Point::new(0, content_top + map_side + 2),
-            Size::new(w as u32, (h - content_top - map_side - 2).max(0) as u32),
-        )
-    } else {
-        Rectangle::new(
-            Point::new(map_side + 2, content_top),
-            Size::new((w - map_side - 2).max(0) as u32, (h - content_top) as u32),
-        )
-    };
-
-    draw_map(target, map)?;
-    if let Some(group) = &data.group {
-        let mut free = map;
-        if data.nav.is_some() {
-            free.top_left.y += super::nav::PANEL_H as i32;
-            free.size.height = free.size.height.saturating_sub(super::nav::PANEL_H);
+    match page {
+        Page::Data => draw_data(target, data, w)?,
+        Page::Map => draw_map_page(target, data, w, draw_map)?,
+        Page::Group => {
+            let body = Rectangle::new(
+                Point::new(0, STATUS_H),
+                Size::new(w as u32, (DRAWER_TOP - STATUS_H) as u32),
+            );
+            match &data.group {
+                Some(g) => super::group::draw_ladder(target, body, g)?,
+                None => {
+                    font::TEXT.draw(
+                        target,
+                        "Not in a group ride",
+                        body.center(),
+                        Align::Center,
+                        VAlign::CapMiddle,
+                        Gray4::BLACK,
+                    )?;
+                }
+            }
         }
-        super::group::draw(target, &free, map_anchor(&map), group)?;
     }
-    draw_rider(target, map_anchor(&map))?;
-    if let Some(nav) = &data.nav {
-        super::nav::draw(target, &map, nav)?;
-    }
-    let divider = if portrait {
-        Line::new(
-            Point::new(0, content_top + map_side),
-            Point::new(w, content_top + map_side),
-        )
-    } else {
-        Line::new(Point::new(map_side, content_top), Point::new(map_side, h))
-    };
-    divider.into_styled(thick).draw(target)?;
-    draw_values(target, &data_area, data)
+    draw_band(target, data, page, w, h)?;
+    draw_status_bar(target, data, page)
 }
 
-/// Draws only the status bar (or the rider's call in its place) over what
-/// is there: enough when nothing else changed, and much faster than
-/// [`draw`] with its map.
-pub fn draw_status_bar<D>(target: &mut D, data: &RideData) -> Result<(), D::Error>
+/// Draws only the status row, over what is there.
+pub fn draw_status_bar<D>(target: &mut D, data: &RideData, page: Page) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
 {
     let w = target.bounding_box().size.width as i32;
-    Rectangle::new(Point::zero(), Size::new(w as u32, STATUS_H as u32))
-        .into_styled(PrimitiveStyle::with_fill(Gray4::WHITE))
-        .draw(target)?;
-    match data.calling {
-        Some(call) => draw_call(target, w, call)?,
-        None => draw_status(target, w, data)?,
-    }
-    Line::new(Point::new(0, STATUS_H), Point::new(w, STATUS_H))
-        .into_styled(PrimitiveStyle::with_stroke(Gray4::BLACK, 3))
-        .draw(target)
+    kit::status_row(target, w, &status(data, page))
 }
 
-fn draw_status<D>(target: &mut D, w: i32, data: &RideData) -> Result<(), D::Error>
+/// Draws only the bottom band: the drawer if there is one, else the page's
+/// last row of fields. Enough for a call, a turn or a climb to appear or
+/// go, and much faster than [`draw`].
+pub fn draw_bottom<D>(target: &mut D, data: &RideData, page: Page) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
 {
-    let label = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
-    let middle = TextStyleBuilder::new().baseline(Baseline::Middle);
-    let y = STATUS_H / 2;
-    let clock = fmt_buf!(8, "{:02}:{:02}", data.clock.0, data.clock.1);
-    Text::with_text_style(clock.as_str(), Point::new(MARGIN, y), label, middle.build())
-        .draw(target)?;
-    let gps = match data.gps {
-        GpsFix::None => "GPS --",
-        GpsFix::Fix2d => "GPS 2D",
-        GpsFix::Fix3d => "GPS 3D",
-    };
-    let centred = middle.alignment(Alignment::Center).build();
-    Text::with_text_style(gps, Point::new(w / 2, y), label, centred).draw(target)?;
-    if data.recording {
-        let x = w * 3 / 4 - 24;
-        Circle::new(Point::new(x, y - 6), 12)
-            .into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
-            .draw(target)?;
-        let left = middle.alignment(Alignment::Left).build();
-        Text::with_text_style("REC", Point::new(x + 18, y), label, left).draw(target)?;
-    }
-    let battery = fmt_buf!(8, "{}%", data.battery_pct);
-    let right = middle.alignment(Alignment::Right).build();
-    Text::with_text_style(battery.as_str(), Point::new(w - MARGIN, y), label, right)
-        .draw(target)?;
-    Ok(())
+    let size = target.bounding_box().size;
+    draw_band(target, data, page, size.width as i32, size.height as i32)
 }
 
-fn draw_call<D>(target: &mut D, w: i32, call: super::group::Call) -> Result<(), D::Error>
+fn draw_band<D>(target: &mut D, data: &RideData, page: Page, w: i32, h: i32) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
 {
-    use super::group::Call;
-    // Black and white only: partial updates move pixels between those
-    // cleanly, while gray levels reached from black or white drift.
-    let text = match call {
-        Call::Sos => "SOS SENT - hold button 3 s to end",
-        Call::Wait => "ASKED TO WAIT - press to take back",
-    };
-    let bar = Rectangle::new(Point::zero(), Size::new(w as u32, STATUS_H as u32));
-    bar.into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
-        .draw(target)?;
-    let fg = match call {
-        Call::Sos => Gray4::WHITE,
-        Call::Wait => {
-            // A white bar in a thick black frame.
-            bar.offset(-6)
-                .into_styled(PrimitiveStyle::with_fill(Gray4::WHITE))
-                .draw(target)?;
-            Gray4::BLACK
+    let band = bottom_band(w, h);
+    if let Some(d) = Drawer::pick(data, page == Page::Map) {
+        return drawer::draw(target, band, &d);
+    }
+    kit::fill(target, band, Gray4::WHITE)?;
+    let [a, b] = match page {
+        Page::Data => {
+            let [.., a, b] = ranked::<7>(DATA_FIELDS, data);
+            [a, b]
+        }
+        Page::Map => {
+            let [_, _, a, b] = ranked::<4>(MAP_FIELDS, data);
+            [a, b]
+        }
+        Page::Group => {
+            let [_, a, b] = ranked::<3>(DATA_FIELDS, data);
+            [a, b]
         }
     };
-    let centred = TextStyleBuilder::new()
-        .alignment(Alignment::Center)
-        .baseline(Baseline::Middle)
-        .build();
-    Text::with_text_style(
-        text,
-        Point::new(w / 2, STATUS_H / 2),
-        MonoTextStyle::new(&FONT_10X20, fg),
-        centred,
-    )
-    .draw(target)?;
+    row(target, band, &[a, b])
+}
+
+/// A row of up to two fields; a lone field takes the whole row.
+fn row<D>(target: &mut D, area: Rectangle, fields: &[Shown; 2]) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let n = fields.iter().flatten().count() as i32;
+    kit::grid_rules(target, area, n.max(1))?;
+    let cw = area.size.width as i32 / n.max(1);
+    for (i, (f, v)) in fields.iter().flatten().enumerate() {
+        let cell = Rectangle::new(
+            area.top_left + Point::new(i as i32 * cw, 0),
+            Size::new(cw as u32, area.size.height),
+        );
+        let (name, unit) = f.label();
+        kit::field(
+            target,
+            cell,
+            name,
+            unit,
+            v.as_str(),
+            &[&font::BIG, &font::MEDIUM],
+            false,
+        )?;
+    }
     Ok(())
+}
+
+/// Data page: the hero value across the top, then rows of two fields.
+fn draw_data<D>(target: &mut D, data: &RideData, w: i32) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let [hero_f, a, b, c, d, ..] = ranked::<7>(DATA_FIELDS, data);
+    let hero_h = 292;
+    if let Some((f, v)) = &hero_f {
+        let area = Rectangle::new(Point::new(0, STATUS_H), Size::new(w as u32, hero_h as u32));
+        hero(target, area, *f, v.as_str())?;
+    }
+    let row_h = (DRAWER_TOP - STATUS_H - hero_h) / 2;
+    for (r, pair) in [[a, b], [c, d]].iter().enumerate() {
+        let area = Rectangle::new(
+            Point::new(0, STATUS_H + hero_h + r as i32 * row_h),
+            Size::new(w as u32, row_h as u32),
+        );
+        row(target, area, pair)?;
+    }
+    Ok(())
+}
+
+/// The hero: whole units in the biggest digits, the decimal smaller beside
+/// them, so the number that matters most is readable in one glance.
+fn hero<D>(target: &mut D, area: Rectangle, field: Field, value: &str) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let (x, y) = (area.top_left.x, area.top_left.y);
+    let (w, h) = (area.size.width as i32, area.size.height as i32);
+    let (name, unit) = field.label();
+    let pad = MARGIN - 4;
+    kit::label(
+        target,
+        name,
+        Point::new(x + pad, y + pad),
+        Align::Left,
+        Gray4::BLACK,
+    )?;
+    kit::label(
+        target,
+        unit,
+        Point::new(x + w - pad, y + pad),
+        Align::Right,
+        Gray4::BLACK,
+    )?;
+    let (whole, frac) = match value.split_once('.') {
+        Some((a, b)) => (a, Some(b)),
+        None => (value, None),
+    };
+    let frac_text = frac.map(|f| fmt_buf!(6, ".{}", f));
+    let frac_w = frac_text
+        .as_ref()
+        .map_or(0, |f| font::BIG.width(f.as_str(), 0));
+    let big = if font::HERO.width(whole, 0) + frac_w <= w - 2 * pad {
+        &font::HERO
+    } else {
+        &font::BIG
+    };
+    let label_h = pad + font::LABEL.cap;
+    let baseline = y + label_h + (h - label_h + big.cap) / 2;
+    // Whole units right-aligned at a fixed point, so their digits stay put.
+    let right = x + (w - frac_w) / 2 + big.width("88", 0) / 2;
+    big.draw(
+        target,
+        whole,
+        Point::new(right, baseline),
+        Align::Right,
+        VAlign::Baseline,
+        Gray4::BLACK,
+    )?;
+    if let Some(f) = frac_text {
+        font::BIG.draw(
+            target,
+            f.as_str(),
+            Point::new(right + 6, baseline),
+            Align::Left,
+            VAlign::Baseline,
+            Gray4::BLACK,
+        )?;
+    }
+    Ok(())
+}
+
+/// Map page: two fields above the map, the drawer (the next turn when
+/// following a route) below it.
+fn draw_map_page<D, M>(target: &mut D, data: &RideData, w: i32, draw_map: M) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+    M: FnOnce(&mut D, Rectangle) -> Result<(), D::Error>,
+{
+    let top_h = 152;
+    let map = Rectangle::new(
+        Point::new(0, STATUS_H + top_h),
+        Size::new(w as u32, (DRAWER_TOP - STATUS_H - top_h) as u32),
+    );
+    draw_map(target, map)?;
+    if let Some(group) = &data.group {
+        super::group::draw(target, &map, map_anchor(&map), group)?;
+    }
+    draw_rider(target, map_anchor(&map))?;
+    let [a, b] = ranked::<2>(MAP_FIELDS, data);
+    let band = Rectangle::new(Point::new(0, STATUS_H), Size::new(w as u32, top_h as u32));
+    kit::fill(target, band, Gray4::WHITE)?;
+    row(target, band, &[a, b])?;
+    kit::hline(target, 0, w, STATUS_H + top_h, kit::RULE)
 }
 
 /// Where the rider sits in the map area: centred, two thirds down, so more
@@ -223,148 +454,12 @@ where
             at + Point::new(11 * scale / 8, 12 * scale / 8),
         )
     };
-    arrow(11)
+    arrow(13)
         .into_styled(PrimitiveStyle::with_fill(Gray4::WHITE))
         .draw(target)?;
-    arrow(8)
+    arrow(10)
         .into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
         .draw(target)
-}
-
-/// Speed as the largest value, then distance and moving time side by side,
-/// then power, cadence and heart rate if sensors are connected.
-fn draw_values<D>(target: &mut D, area: &Rectangle, data: &RideData) -> Result<(), D::Error>
-where
-    D: DrawTarget<Color = Gray4>,
-{
-    let label = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
-    let top_left = TextStyleBuilder::new().baseline(Baseline::Top).build();
-    let (x0, top) = (area.top_left.x, area.top_left.y);
-    let (w, h) = (area.size.width as i32, area.size.height as i32);
-    if w < 4 * MARGIN || h < 4 * MARGIN {
-        return Ok(());
-    }
-
-    // Keep the speed clear of its "km/h" label (4 glyphs of FONT_10X20).
-    let label_w = MARGIN + 4 * 10;
-    let speed_share = if data.sensors.is_some() { 32 } else { 45 };
-    // The digit height is limited by both the area height and the width of "88.8".
-    let speed = fmt_buf!(8, "{}.{}", data.speed_dkmh / 10, data.speed_dkmh % 10);
-    let mut speed_style = SegmentStyle::with_height((h * speed_share / 100) as u32, Gray4::BLACK);
-    while speed_style.height > 20
-        && speed_style.text_width("88.8") as i32 > w - label_w - 3 * MARGIN
-    {
-        speed_style = SegmentStyle::with_height(speed_style.height * 9 / 10, Gray4::BLACK);
-    }
-    let speed_w = speed_style.text_width(speed.as_str()) as i32;
-    let speed_top = top + MARGIN;
-    segment::draw(
-        target,
-        speed.as_str(),
-        Point::new(x0 + label_w + (w - label_w - speed_w) / 2, speed_top),
-        &speed_style,
-    )?;
-    Text::with_text_style("km/h", Point::new(x0 + MARGIN, speed_top), label, top_left)
-        .draw(target)?;
-
-    let km = data.distance_m / 1000;
-    let dist = fmt_buf!(12, "{}.{}", km, (data.distance_m % 1000) / 100);
-    let mins = data.moving_time_s / 60;
-    let time = fmt_buf!(12, "{}:{:02}", mins / 60, mins % 60);
-
-    let fields_top = speed_top + speed_style.height as i32 + MARGIN;
-    let bottom = top + h;
-    let Some(sensors) = data.sensors else {
-        let row = Rectangle::new(
-            Point::new(x0, fields_top),
-            Size::new(w as u32, (bottom - fields_top).max(0) as u32),
-        );
-        return draw_fields(
-            target,
-            &row,
-            &[(dist.as_str(), "km"), (time.as_str(), "h:mm")],
-            "888.8",
-        );
-    };
-    let row_h = (bottom - fields_top) / 2;
-    let rows = [0, 1].map(|i| {
-        Rectangle::new(
-            Point::new(x0, fields_top + i * row_h),
-            Size::new(w as u32, row_h.max(0) as u32),
-        )
-    });
-    draw_fields(
-        target,
-        &rows[0],
-        &[(dist.as_str(), "km"), (time.as_str(), "h:mm")],
-        "888.8",
-    )?;
-    let value = |v: Option<u16>| match v {
-        Some(v) => fmt_buf!(8, "{}", v),
-        None => fmt_buf!(8, "--"),
-    };
-    let power = value(sensors.power_w);
-    let cadence = value(sensors.cadence_rpm.map(u16::from));
-    let heart = value(sensors.heart_rate_bpm.map(u16::from));
-    draw_fields(
-        target,
-        &rows[1],
-        &[
-            (power.as_str(), "W"),
-            (cadence.as_str(), "rpm"),
-            (heart.as_str(), "bpm"),
-        ],
-        "888",
-    )
-}
-
-/// One row of equal fields, each a unit label above a value, with a rule
-/// above the row and between the fields. All values get the digit height at
-/// which `widest` fits a field.
-fn draw_fields<D>(
-    target: &mut D,
-    row: &Rectangle,
-    fields: &[(&str, &str)],
-    widest: &str,
-) -> Result<(), D::Error>
-where
-    D: DrawTarget<Color = Gray4>,
-{
-    let label = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
-    let top_left = TextStyleBuilder::new().baseline(Baseline::Top).build();
-    let thin = PrimitiveStyle::with_stroke(Gray4::BLACK, 2);
-    let (x0, top) = (row.top_left.x, row.top_left.y);
-    let (w, h) = (row.size.width as i32, row.size.height as i32);
-    let n = fields.len().max(1) as i32;
-    let field_w = w / n;
-    Line::new(Point::new(x0, top), Point::new(x0 + w, top))
-        .into_styled(thin)
-        .draw(target)?;
-
-    let value_top = top + 2 * MARGIN + 20;
-    let mut style =
-        SegmentStyle::with_height((h - (value_top - top) - MARGIN).max(0) as u32, Gray4::BLACK);
-    while style.height > 12 && style.text_width(widest) as i32 > field_w - 2 * MARGIN {
-        style = SegmentStyle::with_height(style.height * 9 / 10, Gray4::BLACK);
-    }
-    for (i, (value, unit)) in fields.iter().enumerate() {
-        let fx = x0 + i as i32 * field_w;
-        if i > 0 {
-            Line::new(Point::new(fx, top), Point::new(fx, top + h))
-                .into_styled(thin)
-                .draw(target)?;
-        }
-        Text::with_text_style(unit, Point::new(fx + MARGIN, top + MARGIN), label, top_left)
-            .draw(target)?;
-        let vw = style.text_width(value) as i32;
-        segment::draw(
-            target,
-            value,
-            Point::new(fx + (field_w - vw) / 2, value_top),
-            &style,
-        )?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -373,14 +468,16 @@ mod tests {
 
     use super::*;
     use crate::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
+    use crate::sensors::Readings;
     use crate::ui::group::Call;
     use std::vec;
 
-    fn full(data: &RideData) -> std::vec::Vec<u8> {
+    fn full(data: &RideData, page: Page) -> std::vec::Vec<u8> {
         let mut buf = vec![0u8; BUFFER_LEN];
         draw(
             &mut Framebuffer::new(&mut buf, Rotation::Portrait),
             data,
+            page,
             placeholder_map,
         )
         .unwrap();
@@ -388,33 +485,75 @@ mod tests {
     }
 
     #[test]
-    fn status_bar_alone_matches_a_full_redraw() {
+    fn bottom_band_alone_matches_a_full_redraw() {
         let plain = RideData {
             speed_dkmh: 274,
             battery_pct: 83,
             recording: true,
             ..Default::default()
         };
-        for (from, to) in [
-            (None, Some(Call::Wait)),
-            (Some(Call::Wait), Some(Call::Sos)),
-            (Some(Call::Sos), None),
-        ] {
-            let before = RideData {
-                calling: from,
-                ..plain
-            };
-            let after = RideData {
-                calling: to,
-                ..plain
-            };
-            let mut quick = full(&before);
-            draw_status_bar(
-                &mut Framebuffer::new(&mut quick, Rotation::Portrait),
-                &after,
-            )
-            .unwrap();
-            assert!(quick == full(&after), "{from:?} -> {to:?}");
+        for page in [Page::Data, Page::Map] {
+            for (from, to) in [
+                (None, Some(Call::Wait)),
+                (Some(Call::Wait), Some(Call::Sos)),
+                (Some(Call::Sos), None),
+            ] {
+                let before = RideData {
+                    calling: from,
+                    ..plain
+                };
+                let after = RideData {
+                    calling: to,
+                    ..plain
+                };
+                let mut quick = full(&before, page);
+                draw_bottom(
+                    &mut Framebuffer::new(&mut quick, Rotation::Portrait),
+                    &after,
+                    page,
+                )
+                .unwrap();
+                let want = full(&after, page);
+                let diff = quick.iter().zip(&want).position(|(a, b)| a != b);
+                // Native rows are 480 bytes; portrait y = native x.
+                assert!(
+                    diff.is_none(),
+                    "{page:?}: {from:?} -> {to:?}, first byte {diff:?} (portrait y {:?})",
+                    diff.map(|d| (d % 480) * 2)
+                );
+            }
         }
+    }
+
+    #[test]
+    fn fields_without_values_give_way() {
+        let no_sensors = RideData::default();
+        let f = ranked::<3>(DATA_FIELDS, &no_sensors).map(|f| f.map(|f| f.0));
+        assert_eq!(
+            f,
+            [
+                Some(Field::Speed),
+                Some(Field::Distance),
+                Some(Field::MovingTime)
+            ]
+        );
+        let with = RideData {
+            sensors: Some(Readings {
+                power_w: Some(210),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let f = ranked::<3>(DATA_FIELDS, &with);
+        assert_eq!(f[1].as_ref().unwrap().1.as_str(), "210");
+        assert_eq!(f[2].as_ref().unwrap().1.as_str(), "--");
+    }
+
+    #[test]
+    fn pages_cycle() {
+        assert_eq!(Page::Data.next(false), Page::Map);
+        assert_eq!(Page::Map.next(false), Page::Data);
+        assert_eq!(Page::Map.next(true), Page::Group);
+        assert_eq!(Page::Group.next(false), Page::Data);
     }
 }

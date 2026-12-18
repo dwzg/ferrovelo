@@ -12,3 +12,7 @@ target/
 *.osm.pbf
 *.fvmap
 /data/
+
+# Research working notes
+/research_notes/
+/reports/

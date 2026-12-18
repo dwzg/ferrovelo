@@ -155,6 +155,7 @@ impl Node {
                     sos: p.flags.has(Flags::SOS),
                     wait: p.flags.has(Flags::WAIT),
                     stale: now_ms.saturating_sub(p.heard_ms) > STALE_MS,
+                    heard_s: (now_ms.saturating_sub(p.heard_ms) / 1000).min(u16::MAX as u64) as u16,
                 },
             ));
         }

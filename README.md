@@ -50,7 +50,8 @@ The display driver is written from the datasheets rather than ported from
 | `sim` | Desktop simulator: renders screens through the real framebuffer to PNG |
 | `tools/mapgen` | Converts OpenStreetMap extracts into `.fvm` files |
 | `firmware` | ESP32-S3 firmware (separate workspace, `esp` toolchain) |
-| `docs` | Design notes, including the [map format](docs/map-format.md) |
+| `tools/fontgen` | Rasterises the UI typeface into 1-bit bitmap fonts |
+| `docs` | Design notes: the [UI design](docs/ui-design.md), the [map format](docs/map-format.md) |
 
 ## Building
 
@@ -58,8 +59,9 @@ Host crates (stable Rust):
 
 ```sh
 cargo test --workspace --all-features
-cargo run -p ferrovelo-sim            # writes sim/out/ride.png
-cargo run -p ferrovelo-sim -- --landscape -o sim/out/ride-landscape.png
+cargo run -p ferrovelo-sim -- --sensors          # writes sim/out/ride.png
+cargo run -p ferrovelo-sim -- --page map --climb -o sim/out/map.png
+cargo run -p ferrovelo-sim -- --screen ready -o sim/out/ready.png
 ```
 
 Maps from an OpenStreetMap extract (needs [`osmium`](https://osmcode.org/osmium-tool/)):
@@ -129,7 +131,7 @@ Without the file the radio stays asleep. The board starts sending once
 GNSS has a fix (it needs GPS time). In a group ride the side button calls
 the group: a short press asks the others to wait (for 5 minutes, or until
 pressed again), holding it for 3 seconds calls SOS (until held again). The
-call replaces the status bar, so it is clear what the others see.
+call shows in the drawer at the bottom of the screen, so it is clear what the others see.
 Each board sends a 34-byte beacon every 10 s, in its own slot of the
 10-second frame, timed from GPS so the boards need not talk to agree on it;
 a slot is taken by listening for a free one, and riders who picked the same
@@ -137,7 +139,8 @@ one notice from the others' reports and move. Beacons are encrypted and
 signed with a key from the group's passphrase (AES-128-CCM). The map shows
 each rider's three letters where they are, riders beyond the edge at the
 edge with their distance, gray once unheard for a minute; an SOS or "wait
-for me" call puts a banner across the map. In the simulator, `--group 6`
+for me" call shows in the drawer. The group page (`--page group`) lines the
+riders up by their gap ahead or behind. In the simulator, `--group 6`
 runs six other riders through the real protocol (`--sos 3`, `--wait 2`):
 
 ```sh
@@ -173,8 +176,14 @@ cargo run --release                   # builds, flashes and opens the monitor
    messages (radio, protocol, screen and `GROUP.TXT` done, sending checked
    on one board, SOS and wait on the side button; next: a test with two
    boards).
+8. **UI:** the [design](docs/ui-design.md) from a study of other bike
+   computers: pages on MAIN, ranked fields, a drawer for turns, climbs and
+   calls, the group's peloton ladder, ready, summary and sleep screens
+   (pages, drawer and screens done; next: pause and save on MAIN, the SOS
+   countdown, climb detection, street names).
 
 ## License
 
-[MIT](LICENSE). Map data © OpenStreetMap contributors, available under the
+[MIT](LICENSE). The UI font is Roboto Condensed, under the
+[Apache License 2.0](crates/ferrovelo-core/fonts/LICENSE-Roboto.txt). Map data © OpenStreetMap contributors, available under the
 [ODbL](https://www.openstreetmap.org/copyright).

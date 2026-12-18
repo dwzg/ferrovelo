@@ -1,14 +1,13 @@
 //! The screen left on the panel while the board sleeps: e-paper keeps it
-//! without power, so it says what the board is doing and shows the last
-//! ride.
+//! without power, so it says what the board is doing, since when (a frozen
+//! screen must never pass for a live one), and shows the last ride.
 
-use embedded_graphics::mono_font::{MonoTextStyle, ascii::FONT_10X20};
 use embedded_graphics::pixelcolor::Gray4;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{Line, PrimitiveStyle};
-use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
+use embedded_graphics::primitives::Rectangle;
 
-use super::segment::{self, SegmentStyle};
+use super::font::{self, Align, VAlign};
+use super::kit::{self, Button, MARGIN};
 use crate::fmt_buf;
 
 /// The ride recorded before going to sleep.
@@ -22,10 +21,10 @@ pub struct RideSummary {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SleepScreen {
     pub battery_pct: u8,
+    /// Local time the board went to sleep, if known.
+    pub since: Option<(u8, u8)>,
     pub ride: Option<RideSummary>,
 }
-
-const MARGIN: i32 = 24;
 
 pub fn draw<D>(target: &mut D, screen: &SleepScreen) -> Result<(), D::Error>
 where
@@ -34,39 +33,60 @@ where
     let size = target.bounding_box().size;
     let (w, h) = (size.width as i32, size.height as i32);
     target.clear(Gray4::WHITE)?;
-    let label = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
-    let centred = TextStyleBuilder::new()
-        .alignment(Alignment::Center)
-        .baseline(Baseline::Top)
-        .build();
-    let left = TextStyleBuilder::new().baseline(Baseline::Top).build();
-    let rule = PrimitiveStyle::with_stroke(Gray4::BLACK, 3);
+    let black = Gray4::BLACK;
 
-    let mut y = h / 6;
-    Text::with_text_style("F E R R O V E L O", Point::new(w / 2, y), label, centred)
-        .draw(target)?;
-    y += 20 + MARGIN / 2;
-    Line::new(Point::new(w / 4, y), Point::new(w * 3 / 4, y))
-        .into_styled(rule)
-        .draw(target)?;
-    y += MARGIN;
-    Text::with_text_style("Sleeping.", Point::new(w / 2, y), label, centred).draw(target)?;
-    y += 28;
-    Text::with_text_style(
-        "Press BOOT to wake up.",
-        Point::new(w / 2, y),
-        label,
-        centred,
-    )
-    .draw(target)?;
+    // A black band on top says at once that this is not a live screen.
+    let band_h = 200;
+    kit::fill(
+        target,
+        Rectangle::new(Point::zero(), Size::new(w as u32, band_h as u32)),
+        black,
+    )?;
+    kit::label(
+        target,
+        "FERROVELO",
+        Point::new(MARGIN, MARGIN + 8),
+        Align::Left,
+        Gray4::WHITE,
+    )?;
+    let battery = fmt_buf!(8, "{}%", screen.battery_pct);
+    kit::label(
+        target,
+        battery.as_str(),
+        Point::new(w - MARGIN, MARGIN + 8),
+        Align::Right,
+        Gray4::WHITE,
+    )?;
+    font::MEDIUM.draw(
+        target,
+        "Asleep",
+        Point::new(MARGIN, 140),
+        Align::Left,
+        VAlign::Baseline,
+        Gray4::WHITE,
+    )?;
+    if let Some((hh, mm)) = screen.since {
+        let since = fmt_buf!(24, "since {:02}:{:02}", hh, mm);
+        font::TEXT.draw(
+            target,
+            since.as_str(),
+            Point::new(w - MARGIN, 140),
+            Align::Right,
+            VAlign::Baseline,
+            Gray4::WHITE,
+        )?;
+    }
 
     if let Some(ride) = screen.ride {
-        y = h * 2 / 5;
-        Text::with_text_style("Last ride", Point::new(MARGIN, y), label, left).draw(target)?;
-        y += 20 + MARGIN / 2;
-        Line::new(Point::new(MARGIN, y), Point::new(w - MARGIN, y))
-            .into_styled(PrimitiveStyle::with_stroke(Gray4::BLACK, 2))
-            .draw(target)?;
+        let mut y = band_h + 50;
+        kit::label(
+            target,
+            "LAST RIDE",
+            Point::new(MARGIN, y),
+            Align::Left,
+            black,
+        )?;
+        y += font::LABEL.cap + 24;
         let km = fmt_buf!(
             12,
             "{}.{}",
@@ -77,42 +97,34 @@ where
         let time = fmt_buf!(12, "{}:{:02}", mins / 60, mins % 60);
         let ascent = fmt_buf!(12, "{}", ride.ascent_m);
         let rows = [
-            (km.as_str(), "km"),
-            (time.as_str(), "h:mm"),
-            (ascent.as_str(), "m up"),
+            ("DISTANCE", "KM", km.as_str()),
+            ("RIDE TIME", "H:MM", time.as_str()),
+            ("ASCENT", "M", ascent.as_str()),
         ];
-        let row_h = ((h - y - MARGIN * 3) / rows.len() as i32).max(24);
-        let mut style = SegmentStyle::with_height((row_h - MARGIN) as u32, Gray4::BLACK);
-        while style.height > 16 && style.text_width("8888.8") as i32 > w - 4 * MARGIN - 50 {
-            style = SegmentStyle::with_height(style.height * 9 / 10, Gray4::BLACK);
-        }
-        for (value, unit) in rows {
-            let top = y + MARGIN;
-            let vw = style.text_width(value) as i32;
-            segment::draw(
+        let row_h = 150;
+        for (name, unit, value) in rows {
+            let cell = Rectangle::new(Point::new(0, y), Size::new(w as u32, row_h as u32));
+            kit::hline(target, 0, w, y, kit::RULE)?;
+            kit::field(
                 target,
-                value,
-                Point::new(w - 2 * MARGIN - 50 - vw, top),
-                &style,
-            )?;
-            Text::with_text_style(
+                cell,
+                name,
                 unit,
-                Point::new(w - MARGIN - 50, top + style.height as i32 - 20),
-                label,
-                left,
-            )
-            .draw(target)?;
+                value,
+                &[&font::BIG, &font::MEDIUM],
+                false,
+            )?;
             y += row_h;
         }
+        kit::hline(target, 0, w, y, kit::RULE)?;
     }
 
-    let battery = fmt_buf!(16, "Battery {}%", screen.battery_pct);
-    Text::with_text_style(
-        battery.as_str(),
-        Point::new(w / 2, h - MARGIN - 20),
-        label,
-        centred,
+    kit::button_hint(
+        target,
+        Button::Main,
+        "press to wake",
+        Point::new(w / 2, h - 70),
+        Align::Center,
+        false,
     )
-    .draw(target)?;
-    Ok(())
 }

@@ -1,0 +1,18 @@
+[package]
+name = "ferrovelo-fontgen"
+description = "Rasterises a TrueType font into Ferrovelo's 1-bit bitmap font files"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "fontgen"
+path = "src/main.rs"
+
+[dependencies]
+ab_glyph = "0.2"
+anyhow.workspace = true
+clap.workspace = true
