@@ -260,6 +260,7 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
         assert!(old.len() == BUFFER_LEN && new.len() == BUFFER_LEN);
         let start = Instant::now();
         self.power_on()?;
+        crate::encoder::resume();
         let timing = RowTiming {
             on: Duration::from_micros(plan.waveform.row_time_us as u64),
             period: Duration::from_micros(plan.waveform.row_period_us as u64),
@@ -330,6 +331,8 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
             Ok(())
         });
         // Never leave the high-voltage rails up, even when a frame failed.
+        // Every row of the last frame has been taken: the encoder is idle.
+        crate::encoder::pause();
         let off = self.power_off();
         driven?;
         off?;

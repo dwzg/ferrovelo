@@ -18,7 +18,7 @@ pub enum GpsFix {
 }
 
 /// Everything the ride screen shows.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RideData {
     /// Current speed in 0.1 km/h.
     pub speed_dkmh: u16,

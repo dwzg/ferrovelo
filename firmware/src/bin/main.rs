@@ -34,11 +34,13 @@ use esp_rtos::embassy::InterruptExecutor;
 use ferrovelo_core::epd::PairLut;
 use ferrovelo_core::epd::{UpdateMode, UpdatePlan, Waveform};
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
+use ferrovelo_core::geo::LatLon;
 use ferrovelo_core::gnss::{Fix, FixKind, UtcTime};
-use ferrovelo_core::record::{Log, Recorder, Sample, gpx as ride_gpx};
+use ferrovelo_core::record::{Log, MOVING_MPS, Recorder, Sample, gpx as ride_gpx};
 use ferrovelo_core::time::Zone;
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
 use ferrovelo_core::ui::test_pattern;
+use ferrovelo_drivers::bq27220::Bq27220;
 use ferrovelo_drivers::pca9535::Pca9535;
 use ferrovelo_drivers::tps65185::Tps65185;
 use ferrovelo_firmware::board::{expander, i2c_addr};
@@ -79,6 +81,10 @@ const DEMO_RIDE: bool = false;
 const REDRAW_SECS: u32 = 5;
 /// Local time zone for the clock. TODO: make configurable.
 const ZONE: Zone = Zone::CET;
+/// Standing still, the map stays put until the position moves this far (m).
+const ANCHOR_M: f32 = 10.0;
+/// Seconds between fuel gauge readings.
+const BATTERY_SECS: u32 = 30;
 /// Seconds between writes of the ride log to the card: at most this much
 /// of a ride is lost to a power cut.
 const LOG_FLUSH_SECS: u32 = 30;
@@ -270,8 +276,14 @@ async fn main(_spawner: Spawner) -> ! {
         Timer::after(Duration::from_secs(secs)).await;
     }
 
+    let mut gauge = Bq27220::new(RefCellDevice::new(&i2c));
+    let mut battery = gauge
+        .battery()
+        .inspect(|b| info!("battery: {b:?}"))
+        .inspect_err(|e| warn!("fuel gauge: {e:?}"))
+        .ok();
     let mut data = RideData {
-        battery_pct: 100,
+        battery_pct: battery.map_or(0, |b| b.percent),
         gps: GpsFix::None,
         ..Default::default()
     };
@@ -291,6 +303,8 @@ async fn main(_spawner: Spawner) -> ! {
     let mut ride_log: Option<RideLog> = None;
     let mut pending = String::new();
     let demo_start = esp_hal::time::Instant::now();
+    let mut last_view: Option<(LatLon, f64)> = None;
+    let mut last_drawn = None;
     loop {
         Timer::after(Duration::from_secs(1)).await;
         if DEMO_RIDE && let Some(t) = tracker.as_ref() {
@@ -357,6 +371,15 @@ async fn main(_spawner: Spawner) -> ! {
                 }
             }
         }
+        if ticks.is_multiple_of(BATTERY_SECS)
+            && let Ok(b) = gauge.battery()
+        {
+            if battery.is_none_or(|old| old.percent != b.percent) {
+                info!("battery: {b:?}");
+            }
+            battery = Some(b);
+            data.battery_pct = b.percent;
+        }
         let stats = recorder.stats();
         data.distance_m = stats.distance_m as u32;
         data.moving_time_s = stats.moving_s;
@@ -367,7 +390,11 @@ async fn main(_spawner: Spawner) -> ! {
                 FixKind::Fix2d => GpsFix::Fix2d,
                 FixKind::Fix3d => GpsFix::Fix3d,
             };
-            data.speed_dkmh = fix.speed_mps.map_or(0, |v| (v * 36.0) as u16);
+            // Below walking pace the GNSS speed is noise: show 0.
+            data.speed_dkmh = fix
+                .speed_mps
+                .filter(|&v| v >= MOVING_MPS)
+                .map_or(0, |v| (v * 36.0) as u16);
             position = fix.position;
             // Course is noise at walking pace; keep the last good one.
             if let (Some(v), Some(c)) = (fix.speed_mps, fix.course_deg)
@@ -405,7 +432,21 @@ async fn main(_spawner: Spawner) -> ! {
                 (pos, heading as f64)
             })
         };
-        let view_at = position.map(|p| (p, bearing)).or_else(preview);
+        // Standing still, keep the map where it was until the position has
+        // really moved: GNSS jitter would shift it a little every time.
+        let anchored = match (position, last_view) {
+            (Some(p), Some((last, _))) if data.speed_dkmh == 0 && last.distance_m(p) < ANCHOR_M => {
+                Some(last)
+            }
+            _ => position,
+        };
+        let view_at = anchored.map(|p| (p, bearing)).or_else(preview);
+        // Nothing on screen would change: skip drawing and the panel update.
+        if last_drawn == Some((data, view_at)) {
+            continue;
+        }
+        last_drawn = Some((data, view_at));
+        last_view = view_at;
         let draw_map = |fb: &mut Framebuffer, area| match (maps.as_mut(), view_at) {
             (Some(store), Some((pos, heading))) => {
                 let view = Viewport::heading_up(
