@@ -11,3 +11,4 @@ target/
 /sim/out/
 *.osm.pbf
 *.fvmap
+/data/

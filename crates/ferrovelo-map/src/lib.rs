@@ -5,7 +5,10 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
+pub mod class;
+pub mod feature;
 pub mod header;
+pub mod region;
 pub mod tile;
 pub mod varint;
 
@@ -23,6 +26,10 @@ pub enum Error {
     UnsupportedVersion(u16),
     /// A varint was longer than its target type allows.
     Overflow,
+    /// Unknown feature class byte.
+    BadClass(u8),
+    /// A feature name is not valid UTF-8.
+    BadName,
 }
 
 impl core::fmt::Display for Error {
@@ -32,6 +39,8 @@ impl core::fmt::Display for Error {
             Error::BadMagic => f.write_str("not a Ferrovelo map file"),
             Error::UnsupportedVersion(v) => write!(f, "unsupported map format version {v}"),
             Error::Overflow => f.write_str("varint overflow"),
+            Error::BadClass(c) => write!(f, "unknown feature class {c}"),
+            Error::BadName => f.write_str("feature name is not UTF-8"),
         }
     }
 }

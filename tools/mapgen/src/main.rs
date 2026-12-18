@@ -2,6 +2,10 @@
 //! (`osmium add-locations-to-ways`), so Europe can be streamed in one pass
 //! without a multi-gigabyte node table. See `docs/map-format.md`.
 
+mod build;
+mod classify;
+mod geom;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -25,11 +29,35 @@ enum Command {
         /// OSM PBF with locations on ways.
         input: PathBuf,
     },
+    /// Convert to region files: `<out>/6/<x>/<y>.fvm`, one per zoom-6 tile.
+    Build {
+        /// OSM PBF with locations on ways.
+        input: PathBuf,
+        /// Output directory (the map root on the SD card).
+        #[arg(short, long)]
+        out: PathBuf,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Stats { input } => stats(&input),
+        Command::Build { input, out } => {
+            let start = std::time::Instant::now();
+            let s = build::build(&input, &out)?;
+            println!(
+                "{} features ({} multipolygons) → {} region file(s), {:.1} MB in {:.1} s",
+                s.features,
+                s.multipolygons,
+                s.regions,
+                s.bytes as f64 / 1e6,
+                start.elapsed().as_secs_f64()
+            );
+            for (z, n) in &s.tiles {
+                println!("  z{z}: {n} tiles");
+            }
+            Ok(())
+        }
     }
 }
 
