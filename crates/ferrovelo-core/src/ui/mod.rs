@@ -1,5 +1,6 @@
 //! Screens and widgets, drawn onto any `DrawTarget<Color = Gray4>`.
 
+pub mod group;
 pub mod nav;
 pub mod ride;
 pub mod segment;

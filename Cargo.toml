@@ -6,6 +6,7 @@ resolver = "3"
 members = [
   "crates/ferrovelo-core",
   "crates/ferrovelo-drivers",
+  "crates/ferrovelo-group",
   "crates/ferrovelo-map",
   "crates/ferrovelo-nav",
   "crates/ferrovelo-render",
@@ -26,6 +27,7 @@ ferrovelo-core = { path = "crates/ferrovelo-core" }
 ferrovelo-map = { path = "crates/ferrovelo-map" }
 ferrovelo-render = { path = "crates/ferrovelo-render" }
 ferrovelo-nav = { path = "crates/ferrovelo-nav" }
+ferrovelo-group = { path = "crates/ferrovelo-group" }
 embedded-hal = "1.0.0"
 embedded-hal-mock = { version = "0.11.1", default-features = false, features = ["eh1"] }
 embedded-graphics = "0.8.2"

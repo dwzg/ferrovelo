@@ -35,6 +35,8 @@ pub struct RideData {
     pub sensors: Option<crate::sensors::Readings>,
     /// Shown across the top of the map while following a route.
     pub nav: Option<super::nav::NavPanel>,
+    /// Other riders, during a group ride.
+    pub group: Option<super::group::GroupView>,
 }
 
 const STATUS_H: i32 = 44;
@@ -106,6 +108,14 @@ where
     };
 
     draw_map(target, map)?;
+    if let Some(group) = &data.group {
+        let mut free = map;
+        if data.nav.is_some() {
+            free.top_left.y += super::nav::PANEL_H as i32;
+            free.size.height = free.size.height.saturating_sub(super::nav::PANEL_H);
+        }
+        super::group::draw(target, &free, map_anchor(&map), group)?;
+    }
     draw_rider(target, map_anchor(&map))?;
     if let Some(nav) = &data.nav {
         super::nav::draw(target, &map, nav)?;

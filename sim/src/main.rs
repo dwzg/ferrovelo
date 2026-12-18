@@ -1,6 +1,7 @@
 //! Renders screens into the same `Framebuffer` the firmware uses and writes
 //! them as PNG, so UI and map work does not need the board.
 
+mod group;
 mod maps;
 
 use std::fs::File;
@@ -60,6 +61,16 @@ struct Args {
     /// With `--gpx`: metres to shift the rider off the route, to the right.
     #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
     offset: f64,
+    /// Ride screen: simulate a group ride with this many other riders
+    /// (up to 6), placed around the rider (along the route with `--gpx`).
+    #[arg(long, default_value_t = 0)]
+    group: usize,
+    /// With `--group`: the n-th other rider (from 1) calls SOS.
+    #[arg(long)]
+    sos: Option<usize>,
+    /// With `--group`: the n-th other rider (from 1) asks the group to wait.
+    #[arg(long)]
+    wait: Option<usize>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -97,6 +108,8 @@ fn main() -> anyhow::Result<()> {
     let mut bearing = args.bearing;
     let mut nav = None;
     let mut route_world = Vec::new();
+    let mut route_for_group = None;
+    let mut me = LatLon::from_degrees(args.lat, args.lon);
     if let Some(path) = &args.gpx {
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let gpx = ferrovelo_nav::gpx::parse(&bytes)
@@ -124,9 +137,37 @@ fn main() -> anyhow::Result<()> {
             .expect("three updates");
         eprintln!("status: {status:?}");
         nav = Some(status.panel());
+        me = pos;
+        route_for_group = Some(tracker_route(&bytes)?);
         center = World::from_e7(pos.lat_e7, pos.lon_e7);
         bearing = heading as f64;
     }
+    let zoom_mpp = Viewport::heading_up(center, args.zoom, bearing, fb.bounding_box())
+        .metres_per_pixel() as f32;
+    let group_view = (args.group > 0).then(|| {
+        let others = place_riders(
+            me,
+            args.group.min(6),
+            route_for_group.as_ref(),
+            args.along,
+            &args,
+        );
+        let mut riders = vec![group::Rider {
+            name: "ME",
+            position: me,
+            flags: 0,
+            silent_after_s: None,
+        }];
+        riders.extend(others);
+        let out = group::simulate(&riders, 120, args.sos);
+        eprintln!(
+            "group: slot {:?}, {} riders heard, {} collisions",
+            out.node.slot(),
+            out.node.peers().count(),
+            out.collisions
+        );
+        out.node.view(me, out.now_ms, zoom_mpp, bearing as f32)
+    });
     let started = Instant::now();
     let mut render_map = |fb: &mut Framebuffer, area| {
         let Some(source) = source.as_mut() else {
@@ -165,6 +206,7 @@ fn main() -> anyhow::Result<()> {
                     speed_mps: None,
                 }),
                 nav,
+                group: group_view,
             };
             ride::draw(&mut fb, &data, render_map)
         }
@@ -194,6 +236,59 @@ fn main() -> anyhow::Result<()> {
     write_png(&fb, &args.output)?;
     println!("wrote {}", args.output.display());
     Ok(())
+}
+
+fn tracker_route(gpx_bytes: &[u8]) -> anyhow::Result<Route> {
+    let gpx = ferrovelo_nav::gpx::parse(gpx_bytes).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Route::new(&gpx.points).context("route has fewer than two points")
+}
+
+/// The other riders of a simulated group: close by, a few hundred metres
+/// off, one far ahead (off the map) and one that went quiet.
+fn place_riders(
+    me: LatLon,
+    n: usize,
+    route: Option<&Route>,
+    along_km: f64,
+    args: &Args,
+) -> Vec<group::Rider> {
+    const NAMES: [&str; 6] = ["ANN", "BEN", "CAT", "DAN", "EVA", "FIN"];
+    // Metres along the route (or north), and to the right (east).
+    const SPOTS: [(f64, f64); 6] = [
+        (45.0, 6.0),
+        (-120.0, -4.0),
+        (260.0, 0.0),
+        (-450.0, 3.0),
+        (2_600.0, 0.0),
+        (-5_200.0, 0.0),
+    ];
+    (0..n)
+        .map(|i| {
+            let (ahead, right) = SPOTS[i];
+            let position = match route {
+                Some(route) => {
+                    let at = (along_km * 1000.0 + ahead).clamp(0.0, route.length_m() as f64);
+                    let (p, heading) = route.at(at as f32);
+                    shift_right(p, heading as f64, right)
+                }
+                None => LatLon::from_degrees(
+                    me.lat() + ahead / 111_320.0,
+                    me.lon() + right / (111_320.0 * me.lat().to_radians().cos()),
+                ),
+            };
+            let mut flags = 0;
+            if args.wait == Some(i + 1) {
+                flags |= ferrovelo_group::Flags::WAIT;
+            }
+            group::Rider {
+                name: NAMES[i],
+                position,
+                flags,
+                // The last one went out of range a minute ago.
+                silent_after_s: (i == 5).then_some(60),
+            }
+        })
+        .collect()
 }
 
 /// Moves `p` sideways by `metres`, to the right of `heading`.

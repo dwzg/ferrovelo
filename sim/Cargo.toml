@@ -12,6 +12,7 @@ publish = false
 ferrovelo-core.workspace = true
 ferrovelo-map.workspace = true
 ferrovelo-nav.workspace = true
+ferrovelo-group.workspace = true
 ferrovelo-render.workspace = true
 embedded-graphics.workspace = true
 anyhow.workspace = true

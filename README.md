@@ -31,7 +31,7 @@ for the [LILYGO T5 E-Paper S3 Pro](https://wiki.lilygo.cc/get_started/en/E-Paper
 | Charger / fuel gauge | BQ25896 / BQ27220, 1500 mAh battery |
 | RTC | PCF8563 |
 | Storage | microSD |
-| Radio | Wi-Fi, BLE 5, SX1262 LoRa (planned for group rides) |
+| Radio | Wi-Fi, BLE 5, SX1262 LoRa (868 MHz) for group rides |
 | Front light | PT4103 LED driver, PWM on GPIO11 |
 
 The display driver is written from the datasheets rather than ported from
@@ -46,6 +46,7 @@ The display driver is written from the datasheets rather than ported from
 | `crates/ferrovelo-map` | The `.fvm` offline map format: `no_std` reader, `std` writer |
 | `crates/ferrovelo-render` | Map renderer: tiles → grayscale, heading-up rotation |
 | `crates/ferrovelo-nav` | GPX parsing, route tracking, off-route detection, turn cues |
+| `crates/ferrovelo-group` | Group rides over LoRa: slot schedule, encrypted beacons, roster |
 | `sim` | Desktop simulator: renders screens through the real framebuffer to PNG |
 | `tools/mapgen` | Converts OpenStreetMap extracts into `.fvm` files |
 | `firmware` | ESP32-S3 firmware (separate workspace, `esp` toolchain) |
@@ -114,6 +115,23 @@ into deep sleep; pressing BOOT wakes it. On the battery it also sleeps
 after 30 minutes without moving. (While it sleeps, flashing needs the
 bootloader: hold BOOT, press RST.)
 
+Group rides (in progress: protocol and screen done, radio on the board
+next) share every rider's position over LoRa, without phones or a network.
+Each board sends a 34-byte beacon every 10 s, in its own slot of the
+10-second frame, timed from GPS so the boards need not talk to agree on it;
+a slot is taken by listening for a free one, and riders who picked the same
+one notice from the others' reports and move. Beacons are encrypted and
+signed with a key from the group's passphrase (AES-128-CCM). The map shows
+each rider's three letters where they are, riders beyond the edge at the
+edge with their distance, gray once unheard for a minute; an SOS or "wait
+for me" call puts a banner across the map. In the simulator, `--group 6`
+runs six other riders through the real protocol (`--sos 3`, `--wait 2`):
+
+```sh
+cargo run --release -p ferrovelo-sim -- --maps maps --gpx route.gpx --along 4.05 \
+  --group 6 --sos 3 -o sim/out/group.png
+```
+
 Firmware (needs [`espup`](https://github.com/esp-rs/espup) and
 [`espflash`](https://github.com/esp-rs/espflash)):
 
@@ -138,7 +156,9 @@ cargo run --release                   # builds, flashes and opens the monitor
    cadence sensors (remembered on the card), FIT files, battery level,
    sleep (done).
 7. **Group rides:** riders' positions over LoRa (SX1262) in GPS-timed slots,
-   encrypted with a group key; riders shown on the map, regroup and SOS messages.
+   encrypted with a group key; riders shown on the map, regroup and SOS
+   messages (radio driver, protocol and screen done; next: the radio task in
+   the firmware, a passphrase setting, buttons for SOS and wait).
 
 ## License
 

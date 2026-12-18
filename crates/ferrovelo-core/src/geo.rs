@@ -45,11 +45,38 @@ impl LatLon {
         let a = s_lat * s_lat + libm::cos(lat1) * libm::cos(lat2) * s_lon * s_lon;
         (2.0 * EARTH_RADIUS_M as f64 * libm::asin(libm::sqrt(a))) as f32
     }
+
+    /// Where `other` lies from here, in metres (east, north). A flat
+    /// approximation: good to well under 1 % within tens of kilometres.
+    pub fn offset_m(self, other: LatLon) -> (f32, f32) {
+        let m_per_deg = (EARTH_RADIUS_M as f64).to_radians();
+        let mid_lat = ((self.lat() + other.lat()) / 2.0).to_radians();
+        let mut dlon = other.lon() - self.lon();
+        if dlon > 180.0 {
+            dlon -= 360.0;
+        } else if dlon < -180.0 {
+            dlon += 360.0;
+        }
+        (
+            (dlon * m_per_deg * libm::cos(mid_lat)) as f32,
+            ((other.lat() - self.lat()) * m_per_deg) as f32,
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offsets_agree_with_distance() {
+        let a = LatLon::from_degrees(47.14, 9.52);
+        let b = LatLon::from_degrees(47.15, 9.54);
+        let (e, n) = a.offset_m(b);
+        assert!(e > 1400.0 && n > 1100.0, "{e} {n}");
+        let flat = libm::sqrtf(e * e + n * n);
+        assert!((flat - a.distance_m(b)).abs() < 2.0, "{flat}");
+    }
 
     #[test]
     fn e7_round_trip() {
