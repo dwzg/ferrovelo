@@ -26,11 +26,13 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod beacon;
+pub mod calls;
 pub mod crypto;
 pub mod node;
 pub mod settings;
 
 pub use beacon::{Beacon, Flags};
+pub use calls::{Call, Calls};
 pub use crypto::GroupKey;
 pub use node::{Node, Peer, Status};
 

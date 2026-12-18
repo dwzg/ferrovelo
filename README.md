@@ -126,7 +126,10 @@ name ann
 ```
 
 Without the file the radio stays asleep. The board starts sending once
-GNSS has a fix (it needs GPS time).
+GNSS has a fix (it needs GPS time). In a group ride the side button calls
+the group: a short press asks the others to wait (for 5 minutes, or until
+pressed again), holding it for 3 seconds calls SOS (until held again). The
+call replaces the status bar, so it is clear what the others see.
 Each board sends a 34-byte beacon every 10 s, in its own slot of the
 10-second frame, timed from GPS so the boards need not talk to agree on it;
 a slot is taken by listening for a free one, and riders who picked the same
@@ -168,7 +171,8 @@ cargo run --release                   # builds, flashes and opens the monitor
 7. **Group rides:** riders' positions over LoRa (SX1262) in GPS-timed slots,
    encrypted with a group key; riders shown on the map, regroup and SOS
    messages (radio, protocol, screen and `GROUP.TXT` done, sending checked
-   on one board; next: buttons for SOS and wait, a test with two boards).
+   on one board, SOS and wait on the side button; next: a test with two
+   boards).
 
 ## License
 

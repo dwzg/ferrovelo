@@ -26,6 +26,14 @@ const BOX_H: i32 = 26;
 /// Extra height of an edge marker's distance line.
 const DIST_H: i32 = 20;
 
+/// A call this rider makes to the group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Call {
+    /// "Wait for me".
+    Wait,
+    Sos,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RiderMark {
     pub name: [u8; 3],

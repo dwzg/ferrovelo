@@ -71,6 +71,15 @@ struct Args {
     /// With `--group`: the n-th other rider (from 1) asks the group to wait.
     #[arg(long)]
     wait: Option<usize>,
+    /// This rider's own call to the group, shown in the status bar.
+    #[arg(long, value_enum)]
+    calling: Option<CallArg>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CallArg {
+    Wait,
+    Sos,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -207,6 +216,10 @@ fn main() -> anyhow::Result<()> {
                 }),
                 nav,
                 group: group_view,
+                calling: args.calling.map(|c| match c {
+                    CallArg::Wait => ferrovelo_group::Call::Wait,
+                    CallArg::Sos => ferrovelo_group::Call::Sos,
+                }),
             };
             ride::draw(&mut fb, &data, render_map)
         }

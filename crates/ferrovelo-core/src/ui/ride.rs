@@ -37,6 +37,8 @@ pub struct RideData {
     pub nav: Option<super::nav::NavPanel>,
     /// Other riders, during a group ride.
     pub group: Option<super::group::GroupView>,
+    /// This rider's call to the group: replaces the status bar.
+    pub calling: Option<super::group::Call>,
 }
 
 const STATUS_H: i32 = 44;
@@ -55,34 +57,13 @@ where
     let (w, h) = (size.width as i32, size.height as i32);
     target.clear(Gray4::WHITE)?;
 
-    let label = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
     let thick = PrimitiveStyle::with_stroke(Gray4::BLACK, 3);
 
-    // Status bar.
-    let middle = TextStyleBuilder::new().baseline(Baseline::Middle);
-    let y = STATUS_H / 2;
-    let clock = fmt_buf!(8, "{:02}:{:02}", data.clock.0, data.clock.1);
-    Text::with_text_style(clock.as_str(), Point::new(MARGIN, y), label, middle.build())
-        .draw(target)?;
-    let gps = match data.gps {
-        GpsFix::None => "GPS --",
-        GpsFix::Fix2d => "GPS 2D",
-        GpsFix::Fix3d => "GPS 3D",
-    };
-    let centred = middle.alignment(Alignment::Center).build();
-    Text::with_text_style(gps, Point::new(w / 2, y), label, centred).draw(target)?;
-    if data.recording {
-        let x = w * 3 / 4 - 24;
-        Circle::new(Point::new(x, y - 6), 12)
-            .into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
-            .draw(target)?;
-        let left = middle.alignment(Alignment::Left).build();
-        Text::with_text_style("REC", Point::new(x + 18, y), label, left).draw(target)?;
+    // Status bar, or this rider's call to the group in its place.
+    match data.calling {
+        Some(call) => draw_call(target, w, call)?,
+        None => draw_status(target, w, data)?,
     }
-    let battery = fmt_buf!(8, "{}%", data.battery_pct);
-    let right = middle.alignment(Alignment::Right).build();
-    Text::with_text_style(battery.as_str(), Point::new(w - MARGIN, y), label, right)
-        .draw(target)?;
     Line::new(Point::new(0, STATUS_H), Point::new(w, STATUS_H))
         .into_styled(thick)
         .draw(target)?;
@@ -130,6 +111,64 @@ where
     };
     divider.into_styled(thick).draw(target)?;
     draw_values(target, &data_area, data)
+}
+
+fn draw_status<D>(target: &mut D, w: i32, data: &RideData) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let label = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
+    let middle = TextStyleBuilder::new().baseline(Baseline::Middle);
+    let y = STATUS_H / 2;
+    let clock = fmt_buf!(8, "{:02}:{:02}", data.clock.0, data.clock.1);
+    Text::with_text_style(clock.as_str(), Point::new(MARGIN, y), label, middle.build())
+        .draw(target)?;
+    let gps = match data.gps {
+        GpsFix::None => "GPS --",
+        GpsFix::Fix2d => "GPS 2D",
+        GpsFix::Fix3d => "GPS 3D",
+    };
+    let centred = middle.alignment(Alignment::Center).build();
+    Text::with_text_style(gps, Point::new(w / 2, y), label, centred).draw(target)?;
+    if data.recording {
+        let x = w * 3 / 4 - 24;
+        Circle::new(Point::new(x, y - 6), 12)
+            .into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
+            .draw(target)?;
+        let left = middle.alignment(Alignment::Left).build();
+        Text::with_text_style("REC", Point::new(x + 18, y), label, left).draw(target)?;
+    }
+    let battery = fmt_buf!(8, "{}%", data.battery_pct);
+    let right = middle.alignment(Alignment::Right).build();
+    Text::with_text_style(battery.as_str(), Point::new(w - MARGIN, y), label, right)
+        .draw(target)?;
+    Ok(())
+}
+
+fn draw_call<D>(target: &mut D, w: i32, call: super::group::Call) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    use super::group::Call;
+    let (text, fg, bg) = match call {
+        Call::Sos => ("SOS SENT - hold button 3 s to end", Gray4::WHITE, Gray4::BLACK),
+        Call::Wait => ("ASKED TO WAIT - press to take back", Gray4::BLACK, Gray4::new(11)),
+    };
+    Rectangle::new(Point::zero(), Size::new(w as u32, STATUS_H as u32))
+        .into_styled(PrimitiveStyle::with_fill(bg))
+        .draw(target)?;
+    let centred = TextStyleBuilder::new()
+        .alignment(Alignment::Center)
+        .baseline(Baseline::Middle)
+        .build();
+    Text::with_text_style(
+        text,
+        Point::new(w / 2, STATUS_H / 2),
+        MonoTextStyle::new(&FONT_10X20, fg),
+        centred,
+    )
+    .draw(target)?;
+    Ok(())
 }
 
 /// Where the rider sits in the map area: centred, two thirds down, so more

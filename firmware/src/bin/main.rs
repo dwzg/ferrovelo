@@ -388,11 +388,33 @@ async fn main(spawner: Spawner) -> ! {
     let mut button_ticks = 0u32;
     let mut last_moving = 0u32;
     let mut last_drawn = None;
+    // The side button's calls to the group (wait, SOS).
+    let mut calls = ferrovelo_group::Calls::default();
+    let mut call_changed = false;
     loop {
-        // The first pass draws at once; then one pass a second.
+        // The first pass draws at once; then one pass a second. In a group
+        // ride the side button is read every 50 ms meanwhile, and a new call
+        // is drawn at once.
         if ticks > 0 {
-            Timer::after(Duration::from_secs(1)).await;
+            let tick_at = embassy_time::Instant::now() + Duration::from_secs(1);
+            while in_group && !call_changed && embassy_time::Instant::now() < tick_at {
+                Timer::after(Duration::from_millis(50)).await;
+                let now = embassy_time::Instant::now().as_millis();
+                if let Ok(level) = panel.expander().get(expander::BUTTON) {
+                    let before = calls.current(now);
+                    calls.button(!level, now);
+                    let after = calls.current(now);
+                    if after != before {
+                        info!("group ride: call {after:?}");
+                        call_changed = true;
+                    }
+                }
+            }
+            if !call_changed {
+                Timer::at(tick_at).await;
+            }
         }
+        let now_ms = embassy_time::Instant::now().as_millis();
         if DEMO_RIDE && let Some(t) = tracker.as_ref() {
             let fix = demo_fix(t.route(), demo_start.elapsed().as_secs() as u32);
             gnss::FIX.sender().send(fix);
@@ -497,12 +519,13 @@ async fn main(spawner: Spawner) -> ! {
         if let Some(v) = data.sensors.and_then(|r| r.speed_mps) {
             data.speed_dkmh = (v * 36.0) as u16;
         }
+        data.calling = calls.current(now_ms);
         if in_group {
             group::set_status(ferrovelo_group::Status {
                 position,
                 speed_mps: data.speed_dkmh as f32 / 36.0,
                 heading_deg: bearing as f32,
-                flags: 0,
+                flags: calls.flags(now_ms),
                 battery_pct: data.battery_pct,
             });
             data.group = position.and_then(|me| {
@@ -557,7 +580,8 @@ async fn main(spawner: Spawner) -> ! {
             let _ = panel.expander().set(expander::GNSS_LORA_EN, false);
             power::deep_sleep(boot_button, p.LPWR);
         }
-        let redraw = ticks.is_multiple_of(REDRAW_SECS);
+        let redraw = ticks.is_multiple_of(REDRAW_SECS) || call_changed;
+        call_changed = false;
         ticks += 1;
         if !redraw {
             continue;
