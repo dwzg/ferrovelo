@@ -30,6 +30,9 @@ pub struct RideData {
     pub gps: GpsFix,
     /// A ride is being recorded: shown in the status bar.
     pub recording: bool,
+    /// Sensor values; `Some` while any sensor is connected, which adds a row
+    /// for power, cadence and heart rate.
+    pub sensors: Option<crate::sensors::Readings>,
     /// Shown across the top of the map while following a route.
     pub nav: Option<super::nav::NavPanel>,
 }
@@ -154,14 +157,14 @@ where
         .draw(target)
 }
 
-/// Speed as the largest value, then distance and moving time side by side.
+/// Speed as the largest value, then distance and moving time side by side,
+/// then power, cadence and heart rate if sensors are connected.
 fn draw_values<D>(target: &mut D, area: &Rectangle, data: &RideData) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
 {
     let label = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
     let top_left = TextStyleBuilder::new().baseline(Baseline::Top).build();
-    let thin = PrimitiveStyle::with_stroke(Gray4::BLACK, 2);
     let (x0, top) = (area.top_left.x, area.top_left.y);
     let (w, h) = (area.size.width as i32, area.size.height as i32);
     if w < 4 * MARGIN || h < 4 * MARGIN {
@@ -170,9 +173,10 @@ where
 
     // Keep the speed clear of its "km/h" label (4 glyphs of FONT_10X20).
     let label_w = MARGIN + 4 * 10;
+    let speed_share = if data.sensors.is_some() { 32 } else { 45 };
     // The digit height is limited by both the area height and the width of "88.8".
     let speed = fmt_buf!(8, "{}.{}", data.speed_dkmh / 10, data.speed_dkmh % 10);
-    let mut speed_style = SegmentStyle::with_height((h * 45 / 100) as u32, Gray4::BLACK);
+    let mut speed_style = SegmentStyle::with_height((h * speed_share / 100) as u32, Gray4::BLACK);
     while speed_style.height > 20
         && speed_style.text_width("88.8") as i32 > w - label_w - 3 * MARGIN
     {
@@ -189,48 +193,101 @@ where
     Text::with_text_style("km/h", Point::new(x0 + MARGIN, speed_top), label, top_left)
         .draw(target)?;
 
-    let field_top = speed_top + speed_style.height as i32 + MARGIN;
-    let bottom = top + h;
-    Line::new(Point::new(x0, field_top), Point::new(x0 + w, field_top))
-        .into_styled(thin)
-        .draw(target)?;
-    Line::new(
-        Point::new(x0 + w / 2, field_top),
-        Point::new(x0 + w / 2, bottom),
-    )
-    .into_styled(thin)
-    .draw(target)?;
-
     let km = data.distance_m / 1000;
     let dist = fmt_buf!(12, "{}.{}", km, (data.distance_m % 1000) / 100);
     let mins = data.moving_time_s / 60;
     let time = fmt_buf!(12, "{}:{:02}", mins / 60, mins % 60);
 
-    let value_top = field_top + 2 * MARGIN + 20;
-    let half = w / 2;
-    let mut field_style =
-        SegmentStyle::with_height(((bottom - value_top - MARGIN).max(0)) as u32, Gray4::BLACK);
-    while field_style.height > 12 && field_style.text_width("888.8") as i32 > half - 2 * MARGIN {
-        field_style = SegmentStyle::with_height(field_style.height * 9 / 10, Gray4::BLACK);
-    }
-    for (i, (value, unit)) in [(dist.as_str(), "km"), (time.as_str(), "h:mm")]
-        .into_iter()
-        .enumerate()
-    {
-        let fx = x0 + i as i32 * half;
-        Text::with_text_style(
-            unit,
-            Point::new(fx + MARGIN, field_top + MARGIN),
-            label,
-            top_left,
+    let fields_top = speed_top + speed_style.height as i32 + MARGIN;
+    let bottom = top + h;
+    let Some(sensors) = data.sensors else {
+        let row = Rectangle::new(
+            Point::new(x0, fields_top),
+            Size::new(w as u32, (bottom - fields_top).max(0) as u32),
+        );
+        return draw_fields(
+            target,
+            &row,
+            &[(dist.as_str(), "km"), (time.as_str(), "h:mm")],
+            "888.8",
+        );
+    };
+    let row_h = (bottom - fields_top) / 2;
+    let rows = [0, 1].map(|i| {
+        Rectangle::new(
+            Point::new(x0, fields_top + i * row_h),
+            Size::new(w as u32, row_h.max(0) as u32),
         )
+    });
+    draw_fields(
+        target,
+        &rows[0],
+        &[(dist.as_str(), "km"), (time.as_str(), "h:mm")],
+        "888.8",
+    )?;
+    let value = |v: Option<u16>| match v {
+        Some(v) => fmt_buf!(8, "{}", v),
+        None => fmt_buf!(8, "--"),
+    };
+    let power = value(sensors.power_w);
+    let cadence = value(sensors.cadence_rpm.map(u16::from));
+    let heart = value(sensors.heart_rate_bpm.map(u16::from));
+    draw_fields(
+        target,
+        &rows[1],
+        &[
+            (power.as_str(), "W"),
+            (cadence.as_str(), "rpm"),
+            (heart.as_str(), "bpm"),
+        ],
+        "888",
+    )
+}
+
+/// One row of equal fields, each a unit label above a value, with a rule
+/// above the row and between the fields. All values get the digit height at
+/// which `widest` fits a field.
+fn draw_fields<D>(
+    target: &mut D,
+    row: &Rectangle,
+    fields: &[(&str, &str)],
+    widest: &str,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let label = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
+    let top_left = TextStyleBuilder::new().baseline(Baseline::Top).build();
+    let thin = PrimitiveStyle::with_stroke(Gray4::BLACK, 2);
+    let (x0, top) = (row.top_left.x, row.top_left.y);
+    let (w, h) = (row.size.width as i32, row.size.height as i32);
+    let n = fields.len().max(1) as i32;
+    let field_w = w / n;
+    Line::new(Point::new(x0, top), Point::new(x0 + w, top))
+        .into_styled(thin)
         .draw(target)?;
-        let vw = field_style.text_width(value) as i32;
+
+    let value_top = top + 2 * MARGIN + 20;
+    let mut style =
+        SegmentStyle::with_height((h - (value_top - top) - MARGIN).max(0) as u32, Gray4::BLACK);
+    while style.height > 12 && style.text_width(widest) as i32 > field_w - 2 * MARGIN {
+        style = SegmentStyle::with_height(style.height * 9 / 10, Gray4::BLACK);
+    }
+    for (i, (value, unit)) in fields.iter().enumerate() {
+        let fx = x0 + i as i32 * field_w;
+        if i > 0 {
+            Line::new(Point::new(fx, top), Point::new(fx, top + h))
+                .into_styled(thin)
+                .draw(target)?;
+        }
+        Text::with_text_style(unit, Point::new(fx + MARGIN, top + MARGIN), label, top_left)
+            .draw(target)?;
+        let vw = style.text_width(value) as i32;
         segment::draw(
             target,
             value,
-            Point::new(fx + (half - vw) / 2, value_top),
-            &field_style,
+            Point::new(fx + (field_w - vw) / 2, value_top),
+            &style,
         )?;
     }
     Ok(())

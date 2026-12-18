@@ -227,6 +227,7 @@ mod recorded {
     use super::*;
     use ferrovelo_core::gnss::UtcTime;
     use ferrovelo_core::record::{Sample, gpx};
+    use ferrovelo_core::sensors::Readings;
 
     /// A ride log written in batches, footer rewritten after each, parses
     /// back to the same points: what the firmware leaves on the card.
@@ -258,7 +259,14 @@ mod recorded {
                     speed_mps: 5.0,
                     altitude_m: Some(450.0 + n as f32 * 0.5),
                 };
-                gpx::point(&mut file, &s).unwrap();
+                // Every other point with sensor values: extensions must not
+                // disturb the parse.
+                let sensors = Readings {
+                    heart_rate_bpm: (n % 2 == 0).then_some(140),
+                    power_w: (n % 2 == 0).then_some(250),
+                    ..Default::default()
+                };
+                gpx::point(&mut file, &s, &sensors).unwrap();
                 written.push(s);
             }
             file.push_str(gpx::FOOTER);

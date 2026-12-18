@@ -10,5 +10,6 @@ pub mod framebuffer;
 pub mod geo;
 pub mod gnss;
 pub mod record;
+pub mod sensors;
 pub mod time;
 pub mod ui;

@@ -195,6 +195,7 @@ pub fn file_stem(t: &UtcTime, n: u8) -> crate::ui::StrBuf<8> {
 /// GPX 1.1 output.
 pub mod gpx {
     use super::*;
+    use crate::sensors::Readings;
 
     /// Closes the document. Write it after every batch of points, and seek
     /// back over it ([`FOOTER.len()`](str::len)) before the next batch.
@@ -204,7 +205,9 @@ pub mod gpx {
         out.write_str(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <gpx version=\"1.1\" creator=\"Ferrovelo\" \
-             xmlns=\"http://www.topografix.com/GPX/1/1\">\n<metadata><time>",
+             xmlns=\"http://www.topografix.com/GPX/1/1\" \
+             xmlns:gpxtpx=\"http://www.garmin.com/xmlschemas/TrackPointExtension/v1\">\n\
+             <metadata><time>",
         )?;
         time(out, start)?;
         write!(
@@ -214,7 +217,10 @@ pub mod gpx {
         )
     }
 
-    pub fn point(out: &mut impl Write, s: &Sample) -> fmt::Result {
+    /// A track point, with the sensor values in the extensions that
+    /// training sites read: Garmin's track point extension for heart rate
+    /// and cadence, and a plain `power` element.
+    pub fn point(out: &mut impl Write, s: &Sample, sensors: &Readings) -> fmt::Result {
         out.write_str("<trkpt lat=\"")?;
         degrees(out, s.pos.lat_e7)?;
         out.write_str("\" lon=\"")?;
@@ -229,7 +235,31 @@ pub mod gpx {
         }
         out.write_str("<time>")?;
         time(out, &s.time)?;
-        out.write_str("</time></trkpt>\n")
+        out.write_str("</time>")?;
+        let Readings {
+            heart_rate_bpm: hr,
+            cadence_rpm: cad,
+            power_w: power,
+            ..
+        } = *sensors;
+        if hr.is_some() || cad.is_some() || power.is_some() {
+            out.write_str("<extensions>")?;
+            if let Some(w) = power {
+                write!(out, "<power>{w}</power>")?;
+            }
+            if hr.is_some() || cad.is_some() {
+                out.write_str("<gpxtpx:TrackPointExtension>")?;
+                if let Some(bpm) = hr {
+                    write!(out, "<gpxtpx:hr>{bpm}</gpxtpx:hr>")?;
+                }
+                if let Some(rpm) = cad {
+                    write!(out, "<gpxtpx:cad>{rpm}</gpxtpx:cad>")?;
+                }
+                out.write_str("</gpxtpx:TrackPointExtension>")?;
+            }
+            out.write_str("</extensions>")?;
+        }
+        out.write_str("</trkpt>\n")
     }
 
     /// Exact decimal degrees from a 1e-7 degree integer.
@@ -400,6 +430,7 @@ mod tests {
 
     #[test]
     fn gpx_output_is_exact() {
+        use crate::sensors::Readings;
         let mut out = String::new();
         gpx::header(&mut out, &t(9, 5, 0)).unwrap();
         let s = Sample {
@@ -411,7 +442,14 @@ mod tests {
             speed_mps: 4.0,
             altitude_m: Some(-1.26),
         };
-        gpx::point(&mut out, &s).unwrap();
+        gpx::point(&mut out, &s, &Readings::default()).unwrap();
+        let sensors = Readings {
+            heart_rate_bpm: Some(141),
+            power_w: Some(230),
+            cadence_rpm: Some(87),
+            speed_mps: None,
+        };
+        gpx::point(&mut out, &s, &sensors).unwrap();
         out.push_str(gpx::FOOTER);
         assert!(out.starts_with("<?xml"));
         assert!(out.contains("<time>2026-12-18T09:05:00Z</time></metadata>"));
@@ -419,6 +457,11 @@ mod tests {
         assert!(out.contains(
             "<trkpt lat=\"47.1410123\" lon=\"-0.5210007\"><ele>-1.3</ele>\
              <time>2026-12-18T09:05:07Z</time></trkpt>"
+        ));
+        assert!(out.contains(
+            "<time>2026-12-18T09:05:07Z</time><extensions><power>230</power>\
+             <gpxtpx:TrackPointExtension><gpxtpx:hr>141</gpxtpx:hr><gpxtpx:cad>87</gpxtpx:cad>\
+             </gpxtpx:TrackPointExtension></extensions></trkpt>"
         ));
         assert!(out.ends_with("</trkseg></trk></gpx>\n"));
     }

@@ -45,8 +45,8 @@ use ferrovelo_drivers::pca9535::Pca9535;
 use ferrovelo_drivers::tps65185::Tps65185;
 use ferrovelo_firmware::board::{expander, i2c_addr};
 use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
-use ferrovelo_firmware::gnss;
 use ferrovelo_firmware::storage::{self, MapStore, RideLog};
+use ferrovelo_firmware::{gnss, sensors};
 use ferrovelo_nav::{Route, Tracker, gpx};
 use ferrovelo_render::Renderer;
 use ferrovelo_render::viewport::{Viewport, World};
@@ -98,7 +98,7 @@ const LOG_MAX_PENDING: usize = 64 * 1024;
     reason = "it's not unusual to allocate larger buffers etc. in main"
 )]
 #[esp_rtos::main]
-async fn main(_spawner: Spawner) -> ! {
+async fn main(spawner: Spawner) -> ! {
     esp_println::logger::init_logger_from_env();
 
     let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
@@ -184,6 +184,12 @@ async fn main(_spawner: Spawner) -> ! {
             })
             .unwrap(),
         );
+    }
+    // Bluetooth sensors, in this thread's executor: the host stack blocks on
+    // the radio's threads, which an interrupt-mode executor would starve.
+    // It runs between display updates; the controller keeps the links.
+    if let Some(ble) = sensors::start(p.BT) {
+        spawner.spawn(sensors::run(ble).unwrap());
     }
     let mut fixes = gnss::FIX.receiver().unwrap();
 
@@ -333,7 +339,8 @@ async fn main(_spawner: Spawner) -> ! {
                 Log::Point => {}
             }
             if ride_log.is_some() {
-                let _ = ride_gpx::point(&mut pending, &sample);
+                let readings = sensors::readings().unwrap_or_default();
+                let _ = ride_gpx::point(&mut pending, &sample, &readings);
             }
         }
         let flush_due = ticks.is_multiple_of(LOG_FLUSH_SECS) || pending.len() >= LOG_FLUSH_BYTES;
@@ -380,6 +387,7 @@ async fn main(_spawner: Spawner) -> ! {
             battery = Some(b);
             data.battery_pct = b.percent;
         }
+        data.sensors = sensors::readings();
         let stats = recorder.stats();
         data.distance_m = stats.distance_m as u32;
         data.moving_time_s = stats.moving_s;
@@ -418,6 +426,10 @@ async fn main(_spawner: Spawner) -> ! {
                     data.nav = None;
                 }
             }
+        }
+        // A wheel sensor measures speed better than GNSS, above all slowly.
+        if let Some(v) = data.sensors.and_then(|r| r.speed_mps) {
+            data.speed_dkmh = (v * 36.0) as u16;
         }
         ticks += 1;
         if !ticks.is_multiple_of(REDRAW_SECS) {

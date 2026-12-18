@@ -6,8 +6,8 @@ for the [LILYGO T5 E-Paper S3 Pro](https://wiki.lilygo.cc/get_started/en/E-Paper
 *ferrum* (iron, and therefore rust) + *vélo*.
 
 > **Status:** early bring-up. On the board: display (calibrated grays),
-> GNSS (L76K), SD card, maps, GPX routes with turn cues, and ride recording
-> work; see [docs/bring-up.md](docs/bring-up.md). Not road-tested yet.
+> GNSS (L76K), SD card, maps, GPX routes with turn cues, ride recording,
+> battery level and Bluetooth LE sensors work; see [docs/bring-up.md](docs/bring-up.md). Not road-tested yet.
 
 ## Goals
 
@@ -94,6 +94,17 @@ every 30 s and is a complete GPX file after every write, so switching off
 loses at most the last 30 s. Distance and moving time on the ride screen
 come from the same recording.
 
+Bluetooth LE sensors connect by themselves: the board scans for power
+meters, speed/cadence sensors and heart-rate straps, and takes the first
+one of each kind it hears close by (a device offering several, like a smart
+trainer, serves them all over one link). Until power-off it reconnects only
+to those. While any is connected, the ride screen adds power (3 s average),
+cadence and heart rate, and the GPX gets them per point (Garmin track point
+extension for heart rate and cadence, `<power>` for power). A wheel sensor's
+speed replaces the GNSS speed on screen. Without a sensor at hand,
+`tools/fake-sensor.py` makes a Linux laptop (BlueZ) act as a heart-rate
+strap and power meter.
+
 Firmware (needs [`espup`](https://github.com/esp-rs/espup) and
 [`espflash`](https://github.com/esp-rs/espflash)):
 
@@ -114,8 +125,9 @@ cargo run --release                   # builds, flashes and opens the monitor
 4. **Maps:** `mapgen` for Europe, on-device renderer with rotation.
 5. **Navigation:** GPX routes, map matching, off-route detection, turn cues
    (done in the simulator); next: rerouting to rejoin, elevation profile.
-6. **Recording and sensors:** GPX ride logs (done); next: FIT files with
-   BLE heart-rate, power and cadence sensors, power management.
+6. **Recording and sensors:** GPX ride logs, BLE heart-rate, power and
+   cadence sensors, battery level (done); next: FIT files, sleep and power
+   button, remembering sensors across power-offs.
 7. **Group rides:** riders' positions over LoRa (SX1262) in GPS-timed slots,
    encrypted with a group key; riders shown on the map, regroup and SOS messages.
 

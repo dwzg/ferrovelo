@@ -13,6 +13,7 @@ use clap::{Parser, ValueEnum};
 use embedded_graphics::prelude::*;
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::geo::LatLon;
+use ferrovelo_core::sensors::Readings;
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
 use ferrovelo_core::ui::test_pattern;
 use ferrovelo_nav::{Route, Tracker};
@@ -23,6 +24,9 @@ use ferrovelo_render::viewport::{Viewport, World};
 #[command(about = "Render Ferrovelo screens to PNG")]
 struct Args {
     /// Output PNG file.
+    /// Show the sensor row (power, cadence, heart rate).
+    #[arg(long)]
+    sensors: bool,
     #[arg(short, long, default_value = "sim/out/ride.png")]
     output: PathBuf,
     /// Render in landscape instead of portrait.
@@ -152,6 +156,12 @@ fn main() -> anyhow::Result<()> {
                 battery_pct: 83,
                 gps: GpsFix::Fix3d,
                 recording: true,
+                sensors: args.sensors.then_some(Readings {
+                    heart_rate_bpm: Some(142),
+                    power_w: Some(215),
+                    cadence_rpm: Some(88),
+                    speed_mps: None,
+                }),
                 nav,
             };
             ride::draw(&mut fb, &data, render_map)

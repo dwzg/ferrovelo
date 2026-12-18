@@ -9,4 +9,5 @@ pub mod display;
 pub mod encoder;
 pub mod gnss;
 pub mod probe;
+pub mod sensors;
 pub mod storage;

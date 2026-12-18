@@ -17,6 +17,7 @@ xtensa-lx = "0.13"
 esp-rtos = { version = "0.4.0", features = [
   "embassy",
   "esp-alloc",
+  "esp-radio",
   "esp32s3",
   "log-04",
 ] }
@@ -41,8 +42,23 @@ esp-println = { version = "0.18.0", default-features = false, features = [
   "log-04",
 ] }
 
+# Bluetooth LE sensors: the radio's HCI controller and a host stack.
+esp-radio = { version = "1.0.0-beta.1", features = ["ble", "esp-alloc", "esp32s3", "log-04", "unstable"] }
+bt-hci = "0.9"
+trouble-host = { version = "0.7", default-features = false, features = [
+  "central",
+  "default-packet-pool",
+  "gatt",
+  # One connection can carry several sensors (a trainer: power and cadence).
+  "gatt-client-notification-queue-size-4",
+  "client-att-table-size-8",
+  "log",
+  "scan",
+] }
+
 critical-section = "1.2.0"
 embedded-graphics = "0.8.2"
+embassy-futures = "0.1"
 embassy-sync = "0.8.0"
 embedded-hal = "1.0.0"
 embedded-hal-bus = "0.3.0"
@@ -72,6 +88,10 @@ opt-level     = 's'
 opt-level = 3
 
 [profile.release.package.ferrovelo-render]
+opt-level = 3
+
+# The radio blobs' glue needs optimization to keep BLE timing.
+[profile.release.package.esp-radio]
 opt-level = 3
 
 [profile.release.package.ferrovelo-map]
