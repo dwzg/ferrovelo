@@ -156,7 +156,7 @@ async fn main(spawner: Spawner) -> ! {
         }
 
         let start = esp_hal::time::Instant::now();
-        ride::draw(&mut Framebuffer::new(&mut next, Rotation::Portrait), &data).unwrap();
+        ride::draw(&mut Framebuffer::new(&mut next, Rotation::Portrait), &data, ride::placeholder_map).unwrap();
         info!("ride screen rendered in {} ms", start.elapsed().as_millis());
 
         let mode = if partials == 0 {

@@ -7,6 +7,7 @@ members = [
   "crates/ferrovelo-core",
   "crates/ferrovelo-drivers",
   "crates/ferrovelo-map",
+  "crates/ferrovelo-render",
   "sim",
   "tools/mapgen",
 ]
@@ -22,6 +23,7 @@ rust-version = "1.95"
 [workspace.dependencies]
 ferrovelo-core = { path = "crates/ferrovelo-core" }
 ferrovelo-map = { path = "crates/ferrovelo-map" }
+ferrovelo-render = { path = "crates/ferrovelo-render" }
 embedded-hal = "1.0.0"
 embedded-hal-mock = { version = "0.11.1", default-features = false, features = ["eh1"] }
 embedded-graphics = "0.8.2"

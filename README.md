@@ -43,6 +43,7 @@ The display driver is written from the datasheets rather than ported from
 | `crates/ferrovelo-core` | `no_std` core: framebuffer, geo math, UI screens |
 | `crates/ferrovelo-drivers` | `embedded-hal` drivers for the board's chips (PCA9535, TPS65185, …) |
 | `crates/ferrovelo-map` | The `.fvm` offline map format: `no_std` reader, `std` writer |
+| `crates/ferrovelo-render` | Map renderer: tiles → grayscale, heading-up rotation |
 | `sim` | Desktop simulator: renders screens through the real framebuffer to PNG |
 | `tools/mapgen` | Converts OpenStreetMap extracts into `.fvm` files |
 | `firmware` | ESP32-S3 firmware (separate workspace, `esp` toolchain) |
@@ -56,6 +57,18 @@ Host crates (stable Rust):
 cargo test --workspace --all-features
 cargo run -p ferrovelo-sim            # writes sim/out/ride.png
 cargo run -p ferrovelo-sim -- --landscape -o sim/out/ride-landscape.png
+```
+
+Maps from an OpenStreetMap extract (needs [`osmium`](https://osmcode.org/osmium-tool/)):
+
+```sh
+osmium tags-filter liechtenstein-latest.osm.pbf w/highway w/natural w/landuse w/waterway \
+  w/railway w/leisure w/building r/natural r/landuse r/type=multipolygon \
+  n/amenity n/shop n/natural=peak n/tourism n/place -o filtered.osm.pbf
+osmium add-locations-to-ways filtered.osm.pbf -o located.osm.pbf
+cargo run --release -p ferrovelo-mapgen -- build located.osm.pbf -o maps
+cargo run --release -p ferrovelo-sim -- --maps maps --lat 47.141 --lon 9.521 \
+  --zoom 15 --bearing 45 -o sim/out/ride-map.png
 ```
 
 Firmware (needs [`espup`](https://github.com/esp-rs/espup) and

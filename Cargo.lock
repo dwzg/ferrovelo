@@ -303,6 +303,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrovelo-render"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
+ "ferrovelo-map",
+ "libm",
+]
+
+[[package]]
 name = "ferrovelo-sim"
 version = "0.1.0"
 dependencies = [
@@ -310,6 +319,8 @@ dependencies = [
  "clap",
  "embedded-graphics",
  "ferrovelo-core",
+ "ferrovelo-map",
+ "ferrovelo-render",
  "png",
 ]
 

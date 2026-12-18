@@ -1,0 +1,13 @@
+[package]
+name = "ferrovelo-render"
+description = "Map renderer for Ferrovelo: tiles to grayscale pixels, rotated to the rider's heading"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+embedded-graphics.workspace = true
+ferrovelo-map.workspace = true
+libm.workspace = true

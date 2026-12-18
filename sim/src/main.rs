@@ -1,18 +1,21 @@
 //! Renders screens into the same `Framebuffer` the firmware uses and writes
-//! them as PNG, so UI work does not need the board.
-//!
-//! An interactive SDL window (touch via mouse) is planned on top of this.
+//! them as PNG, so UI and map work does not need the board.
+
+mod maps;
 
 use std::fs::File;
 use std::io::BufWriter;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::Context;
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use embedded_graphics::prelude::*;
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
 use ferrovelo_core::ui::test_pattern;
+use ferrovelo_render::Renderer;
+use ferrovelo_render::viewport::{Viewport, World};
 
 #[derive(Parser)]
 #[command(about = "Render Ferrovelo screens to PNG")]
@@ -26,11 +29,29 @@ struct Args {
     /// Which screen to render.
     #[arg(long, value_enum, default_value_t = Screen::Ride)]
     screen: Screen,
+    /// Map root directory (`mapgen build -o`). Without it the map area stays blank.
+    #[arg(long)]
+    maps: Option<PathBuf>,
+    /// Rider position, latitude.
+    #[arg(long, default_value_t = 47.1410, allow_negative_numbers = true)]
+    lat: f64,
+    /// Rider position, longitude.
+    #[arg(long, default_value_t = 9.5209, allow_negative_numbers = true)]
+    lon: f64,
+    /// Map zoom (15 ≈ 1.6 m per pixel in central Europe).
+    #[arg(long, default_value_t = 15.0)]
+    zoom: f64,
+    /// Direction of travel in degrees; the map turns so it points up.
+    #[arg(long, default_value_t = 0.0)]
+    bearing: f64,
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy, ValueEnum)]
 enum Screen {
+    /// The main ride screen (with map if `--maps` is given).
     Ride,
+    /// Only the map, full screen.
+    Map,
     /// Panel bring-up pattern, always in native landscape orientation.
     TestPattern,
 }
@@ -44,27 +65,63 @@ fn main() -> anyhow::Result<()> {
 
     let mut buf = vec![0u8; BUFFER_LEN];
     let mut fb = Framebuffer::new(&mut buf, rotation);
-
-    let data = RideData {
-        speed_dkmh: 274,
-        distance_m: 42_195,
-        moving_time_s: 5_430,
-        clock: (14, 7),
-        battery_pct: 83,
-        gps: GpsFix::Fix3d,
+    let mut source = match &args.maps {
+        Some(dir) => Some(maps::RegionFiles::open(dir)?),
+        None => None,
     };
+    let mut renderer = Renderer::new();
+    let center = World::from_degrees(args.lat, args.lon);
+    let started = Instant::now();
+    let mut render_map = |fb: &mut Framebuffer, area| {
+        let Some(source) = source.as_mut() else {
+            return ride::placeholder_map(fb, area);
+        };
+        let view = Viewport::heading_up(center, args.zoom, args.bearing, area);
+        let stats = renderer.render(fb, &view, source)?;
+        eprintln!(
+            "map: {} tiles, {} features, {:.2} m/px{}",
+            stats.tiles,
+            stats.features,
+            view.metres_per_pixel(),
+            if stats.decode_errors > 0 {
+                format!(", {} decode errors", stats.decode_errors)
+            } else {
+                String::new()
+            }
+        );
+        Ok(())
+    };
+
     match args.screen {
-        Screen::Ride => ride::draw(&mut fb, &data),
+        Screen::Ride => {
+            let data = RideData {
+                speed_dkmh: 274,
+                distance_m: 42_195,
+                moving_time_s: 5_430,
+                clock: (14, 7),
+                battery_pct: 83,
+                gps: GpsFix::Fix3d,
+            };
+            ride::draw(&mut fb, &data, render_map)
+        }
+        Screen::Map => {
+            let area = fb.bounding_box();
+            render_map(&mut fb, area)
+        }
         Screen::TestPattern => test_pattern::draw(&mut fb),
     }
     .expect("framebuffer drawing is infallible");
+    eprintln!(
+        "rendered in {:.1} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
 
     write_png(&fb, &args.output)?;
     println!("wrote {}", args.output.display());
     Ok(())
 }
 
-fn write_png(fb: &Framebuffer, path: &PathBuf) -> anyhow::Result<()> {
+fn write_png(fb: &Framebuffer, path: &Path) -> anyhow::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }

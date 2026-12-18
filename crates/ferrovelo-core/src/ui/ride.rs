@@ -34,9 +34,13 @@ const STATUS_H: i32 = 44;
 const MARGIN: i32 = 16;
 
 /// Draws the ride screen. Laid out for portrait (540×960) but adapts its width.
-pub fn draw<D>(target: &mut D, data: &RideData) -> Result<(), D::Error>
+///
+/// `draw_map` fills the map area (given as a rectangle); the rider marker is
+/// drawn on top of it at [`map_anchor`]. Use [`placeholder_map`] without map data.
+pub fn draw<D, M>(target: &mut D, data: &RideData, draw_map: M) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
+    M: FnOnce(&mut D, Rectangle) -> Result<(), D::Error>,
 {
     let size = target.bounding_box().size;
     let (w, h) = (size.width as i32, size.height as i32);
@@ -86,7 +90,8 @@ where
         )
     };
 
-    draw_map_placeholder(target, &map)?;
+    draw_map(target, map)?;
+    draw_rider(target, map_anchor(&map))?;
     let divider = if portrait {
         Line::new(
             Point::new(0, content_top + map_side),
@@ -99,21 +104,39 @@ where
     draw_values(target, &data_area, data)
 }
 
-/// Placeholder until the map renderer exists: light gray area with a heading marker.
-fn draw_map_placeholder<D>(target: &mut D, map: &Rectangle) -> Result<(), D::Error>
+/// Where the rider sits in the map area: centred, two thirds down, so more
+/// of the road ahead is visible.
+pub fn map_anchor(map: &Rectangle) -> Point {
+    map.top_left + Point::new(map.size.width as i32 / 2, map.size.height as i32 * 2 / 3)
+}
+
+/// A plain gray map area, for when there is no map data.
+pub fn placeholder_map<D>(target: &mut D, map: Rectangle) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
 {
     map.into_styled(PrimitiveStyle::with_fill(Gray4::new(13)))
+        .draw(target)
+}
+
+/// Heading-up arrow: black with a white rim so it reads on any map.
+fn draw_rider<D>(target: &mut D, at: Point) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let arrow = |scale: i32| {
+        Triangle::new(
+            at + Point::new(0, -16 * scale / 8),
+            at + Point::new(-11 * scale / 8, 12 * scale / 8),
+            at + Point::new(11 * scale / 8, 12 * scale / 8),
+        )
+    };
+    arrow(11)
+        .into_styled(PrimitiveStyle::with_fill(Gray4::WHITE))
         .draw(target)?;
-    let c = map.center();
-    Triangle::new(
-        c + Point::new(0, -28),
-        c + Point::new(-18, 22),
-        c + Point::new(18, 22),
-    )
-    .into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
-    .draw(target)
+    arrow(8)
+        .into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
+        .draw(target)
 }
 
 /// Speed as the largest value, then distance and moving time side by side.
