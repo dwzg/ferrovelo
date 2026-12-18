@@ -34,6 +34,8 @@ pub struct ClimbView {
 pub enum Drawer {
     /// This rider's own call to the group.
     OwnCall(Call),
+    /// The ride is paused: how to resume or end it.
+    Paused,
     /// Another rider calls SOS.
     RiderSos {
         name: [u8; 3],
@@ -76,6 +78,9 @@ impl Drawer {
         if let Some(call) = data.calling {
             return Some(Drawer::OwnCall(call));
         }
+        if data.paused {
+            return Some(Drawer::Paused);
+        }
         if let Some(group) = &data.group
             && let Some(r) = group.call()
         {
@@ -112,6 +117,7 @@ where
     kit::fill(target, area, Gray4::WHITE)?;
     match drawer {
         Drawer::OwnCall(call) => own_call(target, area, *call),
+        Drawer::Paused => paused(target, area),
         Drawer::RiderSos {
             name,
             distance_m,
@@ -330,6 +336,44 @@ where
         Gray4::BLACK,
     )?;
     Ok(())
+}
+
+fn paused<D>(target: &mut D, area: Rectangle) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let (x, y) = (area.top_left.x, area.top_left.y);
+    kit::hatch(
+        target,
+        Rectangle::new(area.top_left, Size::new(area.size.width, 16)),
+        2,
+    )?;
+    rule(target, area)?;
+    font::MEDIUM.draw(
+        target,
+        "PAUSED",
+        Point::new(x + MARGIN, y + 96),
+        Align::Left,
+        VAlign::Baseline,
+        Gray4::BLACK,
+    )?;
+    let hx = x + MARGIN;
+    kit::button_hint(
+        target,
+        Button::Main,
+        "hold to resume",
+        Point::new(hx, y + 124),
+        Align::Left,
+        false,
+    )?;
+    kit::button_hint(
+        target,
+        Button::Main,
+        "hold 3 s to save and end",
+        Point::new(hx, y + 166),
+        Align::Left,
+        false,
+    )
 }
 
 fn own_call<D>(target: &mut D, area: Rectangle, call: Call) -> Result<(), D::Error>

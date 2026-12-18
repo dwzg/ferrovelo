@@ -31,13 +31,18 @@ use esp_hal::timer::timg::TimerGroup;
 use esp_rtos::embassy::InterruptExecutor;
 use ferrovelo_core::epd::PairLut;
 use ferrovelo_core::epd::{UpdateMode, UpdatePlan, Waveform};
+use ferrovelo_core::flow::{Action, Flow, Screen};
+use ferrovelo_core::fmt_buf;
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::geo::LatLon;
 use ferrovelo_core::gnss::{Fix, FixKind, UtcTime};
 use ferrovelo_core::record::{Log, MOVING_MPS, Recorder, Sample};
 use ferrovelo_core::sensors::Paired;
 use ferrovelo_core::time::Zone;
+use ferrovelo_core::ui::Name;
+use ferrovelo_core::ui::kit::Status;
 use ferrovelo_core::ui::ride::{self, GpsFix, Page, RideData};
+use ferrovelo_core::ui::screens::{self, Check, ReadyItem};
 use ferrovelo_core::ui::sleep::{self, RideSummary, SleepScreen};
 use ferrovelo_core::ui::test_pattern;
 use ferrovelo_drivers::bq27220::Bq27220;
@@ -87,10 +92,6 @@ const PROBE: bool = false;
 const DEMO_RIDE: bool = false;
 /// Seconds between screen updates.
 const REDRAW_SECS: u32 = 5;
-/// MAIN held this long puts the board to sleep; a shorter press turns the page.
-const SLEEP_HOLD_MS: u64 = 2000;
-/// Presses shorter than this are contact bounce.
-const BOUNCE_MS: u64 = 30;
 /// Local time zone for the clock. TODO: make configurable.
 const ZONE: Zone = Zone::CET;
 /// Standing still, the map stays put until the position moves this far (m).
@@ -395,7 +396,13 @@ async fn main(spawner: Spawner) -> ! {
         gps: GpsFix::None,
         ..Default::default()
     };
-    let mut tracker = maps.as_ref().and_then(load_route);
+    let (mut tracker, route_name) = match maps.as_ref().and_then(load_route) {
+        Some((t, name)) => (Some(t), name),
+        None => (None, Name::default()),
+    };
+    let route_km = tracker
+        .as_ref()
+        .map_or(0, |t| (t.route().length_m() / 1000.0) as u32);
     let mut route_world: Vec<World> = tracker.as_ref().map_or(Vec::new(), |t| {
         t.route()
             .points
@@ -406,73 +413,109 @@ async fn main(spawner: Spawner) -> ! {
     let mut partials = 0;
     let mut bearing = 0.0f64;
     let mut position = None;
+    let mut satellites = 0u8;
     let mut ticks = 0u32;
     let mut recorder = Recorder::new();
     let mut ride: Option<RideFiles> = None;
+    // The ride just saved, kept for a while so it can be resumed.
+    let mut ended: Option<(RideFiles, Recorder)> = None;
+    // Elevation along the ride for the summary, thinned as it grows.
+    let mut profile = Profile::default();
     let demo_start = esp_hal::time::Instant::now();
     let mut last_view: Option<(LatLon, f64)> = None;
-    // BOOT ("MAIN" on the enclosure): pressed for the next page, held to
-    // go to sleep (and pressed to wake, see `power`). Armed only once seen
-    // released, so the wake press does not count.
+    // BOOT is MAIN on the enclosure (see `flow`); a press also wakes the
+    // board (see `power`). Armed only once seen released, so the wake press
+    // does not count.
     let boot_button = Input::new(p.GPIO0, InputConfig::default().with_pull(Pull::Up));
     let mut button_armed = false;
-    let mut pressed_at: Option<u64> = None;
-    let mut sleep_requested = false;
-    let mut page = Page::Data;
-    let mut page_changed = false;
+    // A MAIN press that cancelled the SOS countdown: ignored until released.
+    let mut main_swallowed = false;
+    let mut flow = Flow::new(in_group);
+    let mut go_to_sleep = false;
+    let mut action = Action::None;
     let mut clock_known = false;
     let mut last_moving = 0u32;
-    // What the last full draw showed: data, page and map view.
-    type Drawn = (RideData, Page, Option<(LatLon, f64)>);
-    let mut last_drawn: Option<Drawn> = None;
+    let mut last_drawn: Option<Shown> = None;
     // The side button's calls to the group (wait, SOS).
     let mut calls = ferrovelo_group::Calls::default();
     let mut call_changed = false;
     loop {
         // The first pass draws at once; then one pass a second. Meanwhile
-        // the buttons are read every 50 ms, and a new page or call is drawn
-        // at once.
+        // the buttons are read every 50 ms, and what they change is drawn at
+        // once.
         if ticks > 0 {
             let tick_at = embassy_time::Instant::now() + Duration::from_secs(1);
-            while !call_changed
-                && !page_changed
-                && !sleep_requested
-                && embassy_time::Instant::now() < tick_at
+            let countdown = calls.countdown(embassy_time::Instant::now().as_millis());
+            while !call_changed && action == Action::None && embassy_time::Instant::now() < tick_at
             {
                 Timer::after(Duration::from_millis(50)).await;
                 let now = embassy_time::Instant::now().as_millis();
-                match (boot_button.is_low(), pressed_at) {
-                    (true, None) if button_armed => pressed_at = Some(now),
-                    (true, Some(t)) if now - t >= SLEEP_HOLD_MS => sleep_requested = true,
-                    (false, Some(t)) => {
-                        pressed_at = None;
-                        if now - t >= BOUNCE_MS {
-                            page = page.next(in_group);
-                            page_changed = true;
-                            info!("page {page:?}");
-                        }
+                let main = boot_button.is_low();
+                if !main {
+                    button_armed = true;
+                    main_swallowed = false;
+                }
+                if main && button_armed && !main_swallowed && calls.cancel_countdown() {
+                    info!("SOS countdown cancelled");
+                    main_swallowed = true;
+                    call_changed = true;
+                }
+                if button_armed && !main_swallowed {
+                    action = flow.main_button(main, now);
+                    if action != Action::None {
+                        info!("MAIN: {action:?}");
                     }
-                    (false, None) => button_armed = true,
-                    _ => {}
                 }
-                if !in_group {
-                    continue;
-                }
-                if let Ok(level) = panel.expander().get(expander::BUTTON) {
-                    let before = calls.current(now);
+                if in_group && let Ok(level) = panel.expander().get(expander::BUTTON) {
+                    let before = (calls.current(now), calls.countdown(now));
                     calls.button(!level, now);
-                    let after = calls.current(now);
+                    let after = (calls.current(now), calls.countdown(now));
                     if after != before {
                         info!("group ride: call {after:?}");
                         call_changed = true;
                     }
                 }
+                calls.tick(now);
+                if calls.countdown(now) != countdown {
+                    call_changed = true;
+                }
             }
-            if !call_changed && !page_changed && !sleep_requested {
+            if !call_changed && action == Action::None {
                 Timer::at(tick_at).await;
             }
         }
         let now_ms = embassy_time::Instant::now().as_millis();
+
+        match core::mem::replace(&mut action, Action::None) {
+            Action::Pause => data.paused = true,
+            Action::Resume => data.paused = false,
+            Action::End => {
+                data.paused = false;
+                if let Some(mut r) = ride.take() {
+                    if let Some(store) = maps.as_ref() {
+                        r.flush(store, recorder.stats());
+                    }
+                    info!("ride saved");
+                    ended = Some((r, core::mem::take(&mut recorder)));
+                }
+            }
+            Action::ResumeEnded => {
+                if let Some((r, rec)) = ended.take() {
+                    info!("ride resumed");
+                    ride = Some(r);
+                    recorder = rec;
+                }
+            }
+            Action::Sleep => {
+                go_to_sleep = true;
+            }
+            Action::None | Action::Redraw | Action::Start => {}
+        }
+        if flow.screen() == Screen::Ready && flow.resume_left_min(now_ms).is_none() {
+            // Past the resume window, the saved ride is closed for good.
+            ended = None;
+        }
+
         if DEMO_RIDE && let Some(t) = tracker.as_ref() {
             let fix = demo_fix(t.route(), demo_start.elapsed().as_secs() as u32);
             gnss::FIX.sender().send(fix);
@@ -481,14 +524,28 @@ async fn main(spawner: Spawner) -> ! {
             }
         }
         while let Ok(sample) = gnss::SAMPLES.try_receive() {
+            // Paused, the ride takes no points: the gap counts neither as
+            // distance nor as riding time.
+            if data.paused {
+                continue;
+            }
             match recorder.update(&sample) {
                 Log::Skip => continue,
                 Log::Start => {
+                    // Riding off starts a new ride; the saved one is closed.
+                    ended = None;
+                    profile = Profile::default();
                     ride = maps
                         .as_ref()
                         .and_then(|store| RideFiles::create(store, &sample));
+                    if flow.ride_started() != Action::None {
+                        call_changed = true;
+                    }
                 }
                 Log::Point => {}
+            }
+            if let Some(alt) = sample.altitude_m {
+                profile.push(alt as i16);
             }
             if let Some(ride) = ride.as_mut() {
                 let readings = sensors::readings().unwrap_or_default();
@@ -534,12 +591,13 @@ async fn main(spawner: Spawner) -> ! {
                 Err(e) => warn!("saving the paired sensors: {e:?}"),
             }
         }
-        let stats = recorder.stats();
+        let stats = *recorder.stats();
         data.distance_m = stats.distance_m as u32;
         data.moving_time_s = stats.moving_s;
         data.ascent_m = stats.ascent_m as u32;
         data.recording = ride.is_some();
         if let Some(fix) = fixes.try_changed() {
+            satellites = fix.satellites;
             data.gps = match fix.kind {
                 FixKind::None => GpsFix::None,
                 FixKind::Fix2d => GpsFix::Fix2d,
@@ -601,33 +659,41 @@ async fn main(spawner: Spawner) -> ! {
                 .metres_per_pixel();
                 group::view(me, mpp as f32, bearing as f32)
             });
+            let sos = data.group.as_ref().and_then(|g| g.sos()).map(|r| r.name);
+            if flow.sos_from(sos) != Action::None {
+                info!("SOS from {sos:?}");
+            }
         }
-        // Sleep: BOOT held, or no movement for a long time while running on
-        // the battery (not on the desk on USB).
+        // Sleep: asked for with MAIN, or no movement for a long time while
+        // running on the battery (not on the desk on USB).
         if data.speed_dkmh > 0 {
             last_moving = ticks;
         }
         let on_battery = battery.is_some_and(|b| b.average_ma < 0);
         let idle = on_battery && ticks - last_moving >= AUTO_SLEEP_SECS;
-        if sleep_requested || idle {
+        if go_to_sleep || idle {
             info!("going to sleep ({})", if idle { "idle" } else { "button" });
-            let summary = ride.as_mut().map(|r| {
-                let stats = recorder.stats();
-                if let Some(store) = maps.as_ref() {
-                    r.flush(store, stats);
+            // The ride being recorded, else the one just saved.
+            let last = match (ride.as_mut(), ended.as_ref()) {
+                (Some(r), _) => {
+                    if let Some(store) = maps.as_ref() {
+                        r.flush(store, recorder.stats());
+                    }
+                    Some(*recorder.stats())
                 }
-                RideSummary {
-                    distance_m: stats.distance_m as u32,
-                    moving_time_s: stats.moving_s,
-                    ascent_m: stats.ascent_m as u32,
-                }
-            });
+                (None, Some((_, rec))) => Some(*rec.stats()),
+                (None, None) => None,
+            };
             sleep::draw(
                 &mut Framebuffer::new(&mut next, Rotation::Portrait),
                 &SleepScreen {
                     battery_pct: data.battery_pct,
                     since: clock_known.then_some(data.clock),
-                    ride: summary,
+                    ride: last.map(|s| RideSummary {
+                        distance_m: s.distance_m as u32,
+                        moving_time_s: s.moving_s,
+                        ascent_m: s.ascent_m as u32,
+                    }),
                 },
             )
             .unwrap();
@@ -637,91 +703,250 @@ async fn main(spawner: Spawner) -> ! {
         }
         let redraw = ticks.is_multiple_of(REDRAW_SECS);
         ticks += 1;
-        // A new call: redraw only the bottom band (the drawer) over what is
-        // shown, with a quick partial update (black and white, so it stays
-        // clean).
-        if call_changed && let Some((drawn, drawn_page, _)) = last_drawn.as_mut() {
+
+        // What to show.
+        let status = {
+            let mut s = ride::status(&data, flow.page());
+            if flow.screen() != Screen::Ride {
+                s.page = (0, 1);
+            }
+            s
+        };
+        let wanted = if let Some(n) = calls.countdown(now_ms) {
+            Shown::Countdown(n)
+        } else {
+            match flow.screen() {
+                Screen::Ready => Shown::Ready {
+                    status,
+                    gps: (data.gps, satellites),
+                    sensors: data.sensors.map(|r| {
+                        (
+                            r.heart_rate_bpm.is_some(),
+                            r.power_w.is_some(),
+                            r.cadence_rpm.is_some(),
+                        )
+                    }),
+                    riders: data.group.map(|g| g.riders().count() as u8),
+                },
+                Screen::Summary => Shown::Summary(status, flow.resume_left_min(now_ms)),
+                Screen::SosReceived(name) => {
+                    let r = data
+                        .group
+                        .as_ref()
+                        .and_then(|g| g.riders().find(|r| r.name == name).copied());
+                    Shown::Sos(
+                        name,
+                        r.map(|r| {
+                            let towards = r.bearing_deg();
+                            (
+                                (r.distance_m() / 10.0) as u32,
+                                (towards - bearing as f32) as i32,
+                                r.heard_s,
+                            )
+                        }),
+                    )
+                }
+                Screen::Ride => {
+                    // Before the first fix, preview the start of the route,
+                    // if there is one.
+                    let preview = || {
+                        tracker.as_ref().map(|t| {
+                            let (pos, heading) = t.route().at(0.0);
+                            (pos, heading as f64)
+                        })
+                    };
+                    // Standing still, keep the map where it was until the
+                    // position has really moved: GNSS jitter would shift it
+                    // a little every time.
+                    let anchored = match (position, last_view) {
+                        (Some(p), Some((last, _)))
+                            if data.speed_dkmh == 0 && last.distance_m(p) < ANCHOR_M =>
+                        {
+                            Some(last)
+                        }
+                        _ => position,
+                    };
+                    let view_at = anchored.map(|p| (p, bearing)).or_else(preview);
+                    last_view = view_at;
+                    Shown::Ride(data, flow.page(), view_at)
+                }
+            }
+        };
+        // A change of screen or page is a natural moment for a full, clean
+        // refresh; within a page, partial updates.
+        let new_screen = last_drawn.is_none_or(|d| !d.same_screen(&wanted));
+        // A call on a ride page: redraw only the bottom band (the drawer)
+        // over what is shown, with a quick partial update.
+        if call_changed
+            && !new_screen
+            && let (Shown::Ride(d, page, _), Some(Shown::Ride(drawn, ..))) =
+                (wanted, last_drawn.as_mut())
+        {
             call_changed = false;
             let start = esp_hal::time::Instant::now();
             next.copy_from_slice(&shown);
             ride::draw_bottom(
                 &mut Framebuffer::new(&mut next, Rotation::Portrait),
-                &data,
-                *drawn_page,
+                &d,
+                page,
             )
             .unwrap();
-            drawn.calling = data.calling;
+            drawn.calling = d.calling;
             show(&mut panel, &mut shown, &next, UpdateMode::Partial, waveform);
             info!("call shown in {} ms", start.elapsed().as_millis());
             partials = (partials + 1) % PARTIALS_PER_FULL;
             continue;
         }
-        call_changed = false;
-        // A new page is a natural moment for a full, clean refresh.
-        let new_page = page_changed;
-        page_changed = false;
-        if !redraw && !new_page {
+        let urgent = core::mem::take(&mut call_changed) || new_screen;
+        if !redraw && !urgent {
             continue;
         }
+        // Nothing on screen would change: skip drawing and the panel update.
+        if last_drawn == Some(wanted) {
+            continue;
+        }
+        last_drawn = Some(wanted);
 
         let start = esp_hal::time::Instant::now();
-        // Before the first fix, preview the start of the route, if there is one.
-        let preview = || {
-            tracker.as_ref().map(|t| {
-                let (pos, heading) = t.route().at(0.0);
-                (pos, heading as f64)
-            })
-        };
-        // Standing still, keep the map where it was until the position has
-        // really moved: GNSS jitter would shift it a little every time.
-        let anchored = match (position, last_view) {
-            (Some(p), Some((last, _))) if data.speed_dkmh == 0 && last.distance_m(p) < ANCHOR_M => {
-                Some(last)
+        let fb = &mut Framebuffer::new(&mut next, Rotation::Portrait);
+        match wanted {
+            Shown::Ride(d, page, view_at) => {
+                let draw_map = |fb: &mut Framebuffer, area| match (maps.as_mut(), view_at) {
+                    (Some(store), Some((pos, heading))) => {
+                        let view = Viewport::heading_up(
+                            World::from_e7(pos.lat_e7, pos.lon_e7),
+                            MAP_ZOOM,
+                            heading,
+                            area,
+                        );
+                        let t = esp_hal::time::Instant::now();
+                        let stats = renderer.render_with_route(fb, &view, store, &route_world)?;
+                        let [areas, casings, lines, points] = stats.pass_time.map(|us| us / 1000);
+                        info!(
+                            "map: {} tiles, {} features in {} ms (areas {areas}, casings \
+                             {casings}, lines {lines}, points+route {points})",
+                            stats.tiles,
+                            stats.features,
+                            t.elapsed().as_millis()
+                        );
+                        Ok(())
+                    }
+                    _ => ride::placeholder_map(fb, area),
+                };
+                ride::draw(fb, &d, page, draw_map).unwrap();
             }
-            _ => position,
-        };
-        let view_at = anchored.map(|p| (p, bearing)).or_else(preview);
-        // Nothing on screen would change: skip drawing and the panel update.
-        if last_drawn == Some((data, page, view_at)) {
-            continue;
+            Shown::Ready { status, .. } => {
+                let gps = match (data.gps, satellites) {
+                    (GpsFix::None, n) => {
+                        (Check::Waiting, fmt_buf!(40, "Searching, {} satellites", n))
+                    }
+                    (GpsFix::Fix2d, n) => (Check::Ok, fmt_buf!(40, "2D fix, {} satellites", n)),
+                    (GpsFix::Fix3d, n) => (Check::Ok, fmt_buf!(40, "3D fix, {} satellites", n)),
+                };
+                let sensors = match data.sensors {
+                    Some(r) => {
+                        let names = [
+                            (r.heart_rate_bpm.is_some(), "heart rate"),
+                            (r.power_w.is_some(), "power"),
+                            (r.cadence_rpm.is_some(), "cadence"),
+                            (r.speed_mps.is_some(), "speed"),
+                        ];
+                        let mut text = alloc::string::String::from("Connected:");
+                        for (i, (_, n)) in names.iter().filter(|(on, _)| *on).enumerate() {
+                            text.push_str(if i == 0 { " " } else { ", " });
+                            text.push_str(n);
+                        }
+                        (Check::Ok, text)
+                    }
+                    None => (
+                        Check::Missing,
+                        alloc::string::String::from("None connected"),
+                    ),
+                };
+                let route = if tracker.is_some() {
+                    let name = if route_name.is_empty() {
+                        "Route"
+                    } else {
+                        route_name.as_str()
+                    };
+                    (Check::Ok, fmt_buf!(48, "{}, {} km", name, route_km))
+                } else {
+                    (Check::Missing, fmt_buf!(48, "None: ride freely"))
+                };
+                let map = if maps.is_some() {
+                    (Check::Ok, "Maps on the card")
+                } else {
+                    (Check::Missing, "No card")
+                };
+                let group = match (in_group, data.group.map(|g| g.riders().count())) {
+                    (false, _) => (Check::Missing, fmt_buf!(32, "No GROUP.TXT")),
+                    (true, Some(n)) if n > 0 => (Check::Ok, fmt_buf!(32, "{} riders heard", n)),
+                    (true, _) => (Check::Waiting, fmt_buf!(32, "Listening")),
+                };
+                screens::draw_ready(
+                    fb,
+                    &status,
+                    &[
+                        ReadyItem {
+                            name: "GPS",
+                            check: gps.0,
+                            detail: gps.1.as_str(),
+                        },
+                        ReadyItem {
+                            name: "SENSORS",
+                            check: sensors.0,
+                            detail: &sensors.1,
+                        },
+                        ReadyItem {
+                            name: "ROUTE",
+                            check: route.0,
+                            detail: route.1.as_str(),
+                        },
+                        ReadyItem {
+                            name: "MAP",
+                            check: map.0,
+                            detail: map.1,
+                        },
+                        ReadyItem {
+                            name: "GROUP",
+                            check: group.0,
+                            detail: group.1.as_str(),
+                        },
+                    ],
+                )
+                .unwrap();
+            }
+            Shown::Summary(status, resume_min) => {
+                let s = ended.as_ref().map_or(stats, |(_, rec)| *rec.stats());
+                screens::draw_summary(
+                    fb,
+                    &status,
+                    &screens::Summary {
+                        distance_m: s.distance_m as u32,
+                        moving_time_s: s.moving_s,
+                        ascent_m: s.ascent_m as u32,
+                        max_speed_dkmh: (s.max_speed_mps * 36.0) as u16,
+                        profile: profile.points(),
+                        resume_min,
+                    },
+                )
+                .unwrap();
+            }
+            Shown::Countdown(n) => screens::draw_sos_countdown(fb, n).unwrap(),
+            Shown::Sos(name, about) => {
+                let name = core::str::from_utf8(&name).unwrap_or("???");
+                let (dist, towards, heard) = about.unwrap_or((0, 0, 0));
+                screens::draw_sos_received(fb, name, dist as f32 * 10.0, towards as f32, heard)
+                    .unwrap();
+            }
         }
-        last_drawn = Some((data, page, view_at));
-        last_view = view_at;
-        let draw_map = |fb: &mut Framebuffer, area| match (maps.as_mut(), view_at) {
-            (Some(store), Some((pos, heading))) => {
-                let view = Viewport::heading_up(
-                    World::from_e7(pos.lat_e7, pos.lon_e7),
-                    MAP_ZOOM,
-                    heading,
-                    area,
-                );
-                let t = esp_hal::time::Instant::now();
-                let stats = renderer.render_with_route(fb, &view, store, &route_world)?;
-                let [areas, casings, lines, points] = stats.pass_time.map(|us| us / 1000);
-                info!(
-                    "map: {} tiles, {} features in {} ms (areas {areas}, casings {casings}, \
-                     lines {lines}, points+route {points})",
-                    stats.tiles,
-                    stats.features,
-                    t.elapsed().as_millis()
-                );
-                Ok(())
-            }
-            _ => ride::placeholder_map(fb, area),
-        };
-        ride::draw(
-            &mut Framebuffer::new(&mut next, Rotation::Portrait),
-            &data,
-            page,
-            draw_map,
-        )
-        .unwrap();
         info!(
-            "{page:?} page rendered in {} ms",
+            "{:?} drawn in {} ms",
+            wanted.name(),
             start.elapsed().as_millis()
         );
 
-        if new_page {
+        if new_screen {
             partials = 0;
         }
         let mode = if partials == 0 {
@@ -731,6 +956,80 @@ async fn main(spawner: Spawner) -> ! {
         };
         show(&mut panel, &mut shown, &next, mode, waveform);
         partials = (partials + 1) % PARTIALS_PER_FULL;
+    }
+}
+
+/// What is on the panel, to know when it needs drawing again.
+// Two of these exist at a time; their size does not matter.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Ride(RideData, Page, Option<(LatLon, f64)>),
+    Ready {
+        status: Status,
+        gps: (GpsFix, u8),
+        sensors: Option<(bool, bool, bool)>,
+        riders: Option<u8>,
+    },
+    Summary(Status, Option<u8>),
+    Countdown(u8),
+    /// The rider calling, and (distance in 10 m, direction, seconds since heard).
+    Sos([u8; 3], Option<(u32, i32, u16)>),
+}
+
+impl Shown {
+    fn same_screen(&self, other: &Shown) -> bool {
+        match (self, other) {
+            (Shown::Ride(_, a, _), Shown::Ride(_, b, _)) => a == b,
+            (Shown::Sos(a, _), Shown::Sos(b, _)) => a == b,
+            _ => core::mem::discriminant(self) == core::mem::discriminant(other),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Shown::Ride(_, Page::Data, _) => "data page",
+            Shown::Ride(_, Page::Map, _) => "map page",
+            Shown::Ride(_, Page::Group, _) => "group page",
+            Shown::Ready { .. } => "ready screen",
+            Shown::Summary(..) => "summary",
+            Shown::Countdown(_) => "SOS countdown",
+            Shown::Sos(..) => "SOS screen",
+        }
+    }
+}
+
+/// Elevation along the ride, at most [`Profile::MAX`] points: when full,
+/// every other point goes and only every second new one is kept.
+#[derive(Default)]
+struct Profile {
+    points: Vec<i16>,
+    stride: u32,
+    seen: u32,
+}
+
+impl Profile {
+    const MAX: usize = 256;
+
+    fn push(&mut self, elevation_m: i16) {
+        let stride = self.stride.max(1);
+        self.seen += 1;
+        if !self.seen.is_multiple_of(stride) {
+            return;
+        }
+        if self.points.len() == Self::MAX {
+            let mut i = 0;
+            self.points.retain(|_| {
+                i += 1;
+                i % 2 == 1
+            });
+            self.stride = stride * 2;
+        }
+        self.points.push(elevation_m);
+    }
+
+    fn points(&self) -> &[i16] {
+        &self.points
     }
 }
 
@@ -763,7 +1062,7 @@ fn demo_fix(route: &Route, secs: u32) -> Fix {
 /// Loads and prepares the newest route on the card.
 // Runs once at boot on the main stack; the frame is log formatting temporaries.
 #[allow(clippy::large_stack_frames)]
-fn load_route<D>(store: &MapStore<D>) -> Option<Tracker>
+fn load_route<D>(store: &MapStore<D>) -> Option<(Tracker, Name<24>)>
 where
     D: embedded_sdmmc::BlockDevice,
     D::Error: core::error::Error,
@@ -786,7 +1085,8 @@ where
         route.cues.len(),
         start.elapsed().as_millis()
     );
-    Some(Tracker::new(route))
+    let name = Name::new(gpx.name.as_deref().unwrap_or(""));
+    Some((Tracker::new(route), name))
 }
 
 fn show<I2C: embedded_hal::i2c::I2c>(

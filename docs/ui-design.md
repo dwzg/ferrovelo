@@ -173,13 +173,31 @@ urgent wins:
 The buttons are called **MAIN** (BOOT) and **CALL** (the side button) on
 screen and on the enclosure. Hints always show a key cap and what it does.
 
-| Input | Now | Planned |
-|---|---|---|
-| MAIN press | next page | dismisses the top alert first, when one is showing |
-| MAIN hold 2 s | sleep (saving the ride) | hold 1 s: pause/resume; hold 3 s on pause: save and end, with a fill bar |
-| CALL press (group ride) | "wait for me" on/off | unchanged |
-| CALL hold 3 s | SOS on/off | 5 s countdown on screen first, any button cancels |
-| Touch | unused | setup while stopped; locked while moving |
+MAIN has three gestures (`flow.rs`). A short press, a hold of 1–3 s
+(acts on release), and a hold of 3 s (acts as soon as it is long enough,
+so you know when to let go):
+
+| Screen | MAIN press | MAIN hold 1 s | MAIN hold 3 s |
+|---|---|---|---|
+| Ready | ride pages | start the ride | sleep |
+| Riding | next page | pause | pause |
+| Paused | next page | resume | save and end |
+| Ride saved | ready screen | resume (for 10 min) | sleep |
+| SOS received | seen | seen | seen |
+
+A ride also starts by itself when you ride off. Pausing stops recording
+points: the gap counts neither as distance nor as riding time.
+
+<img src="ui/data-paused.png" width="200" alt="Paused">
+
+| CALL (group ride) | |
+|---|---|
+| press | "wait for me" on, or off again; it expires after 5 min |
+| hold 3 s | the SOS countdown (5 s); a new press of either button cancels it, else SOS goes out |
+| hold 3 s during SOS | ends the SOS |
+
+Touch is unused for now. It is planned for setup while stopped, and is
+locked while moving.
 
 ## Refresh policy
 
@@ -195,9 +213,7 @@ screen and on the enclosure. Hints always show a key cap and what it does.
 
 ## Not built yet
 
-- In the firmware: pausing and saving with MAIN, resuming, the ready
-  screen, the SOS countdown and the received-SOS screen. All of these are
-  drawn already, but not wired to the buttons yet.
+- A "keep holding" fill bar while MAIN is held.
 - Climb detection that fills `RideData::climb`. That needs elevation along
   the route.
 - Street names for turns. That needs matching the route to the map.

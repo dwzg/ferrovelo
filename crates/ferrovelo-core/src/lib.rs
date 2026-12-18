@@ -7,6 +7,7 @@
 
 pub mod epd;
 pub mod fit;
+pub mod flow;
 pub mod framebuffer;
 pub mod geo;
 pub mod gnss;

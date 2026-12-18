@@ -50,6 +50,11 @@ impl RiderMark {
     pub fn distance_m(&self) -> f32 {
         libm::sqrtf(self.east_m * self.east_m + self.north_m * self.north_m)
     }
+    /// Direction to the rider, degrees clockwise from north.
+    pub fn bearing_deg(&self) -> f32 {
+        libm::atan2f(self.east_m, self.north_m).to_degrees()
+    }
+
     pub fn name(&self) -> &str {
         core::str::from_utf8(&self.name).unwrap_or("???")
     }

@@ -82,6 +82,9 @@ struct Args {
     /// Ride screen: the rider is on a climb (shown in the drawer).
     #[arg(long)]
     climb: bool,
+    /// Ride screen: the ride is paused.
+    #[arg(long)]
+    paused: bool,
     /// With `--gpx`: the street name of the next turn.
     #[arg(long)]
     street: Option<String>,
@@ -235,7 +238,7 @@ fn main() -> anyhow::Result<()> {
                 distance_m: 42_195,
                 moving_time_s: 5_430,
                 ascent_m: 512,
-                paused: false,
+                paused: args.paused,
                 climb: args.climb.then_some(ClimbView {
                     index: 2,
                     count: 4,
