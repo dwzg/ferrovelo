@@ -178,7 +178,7 @@ is standing still. PWR and RST on the right side are left to the board.
 |---|---|
 | **BOOT** press | the next page; from the ready screen, the ride pages; from the summary, back to ready. Also wakes the board |
 | **IO48** press | start, pause, resume (and resume a ride just saved) |
-| **IO48** hold 3 s | while paused: save and end; acts at 3 s, so you know when to let go |
+| **IO48** hold 3 s | while paused: save and end. From 0.5 s the RESUME tab becomes a bar that fills up; it acts at 3 s, so you know when to let go, and letting go before then does nothing |
 | either button | "seen" on another rider's SOS; cancels the SOS countdown |
 | **touch** | the tabs beside the buttons, and SAVE & END while paused; only on the ready screen, while paused and on the summary, never on the ride pages while riding |
 | **touch** the bottom band (group ride) | "wait for me" on or off; hold 3 s for the SOS countdown (5 s, a tap or press cancels it), hold 3 s again to end the SOS |
@@ -228,7 +228,6 @@ cross wherever the screen is touched.
 
 ## Not built yet
 
-- A "keep holding" fill bar while IO48 is held.
 - Touch setup before the ride: choosing the route, pairing sensors.
 - Climb detection that fills `RideData::climb`. That needs elevation along
   the route.

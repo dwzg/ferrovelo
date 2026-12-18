@@ -85,6 +85,9 @@ struct Args {
     /// Ride screen: the ride is paused.
     #[arg(long)]
     paused: bool,
+    /// With `--paused`: IO48 held to save, this many steps of the bar.
+    #[arg(long)]
+    hold: Option<u8>,
     /// With `--gpx`: the street name of the next turn.
     #[arg(long)]
     street: Option<String>,
@@ -272,7 +275,11 @@ fn main() -> anyhow::Result<()> {
                 PageArg::Map => Page::Map,
                 PageArg::Group => Page::Group,
             };
-            ride::draw(&mut fb, &data, page, render_map)
+            ride::draw(&mut fb, &data, page, render_map)?;
+            match args.hold {
+                Some(step) if args.paused => ride::draw_resume(&mut fb, Some(step)),
+                _ => Ok(()),
+            }
         }
         Screen::Map => {
             let area = fb.bounding_box();

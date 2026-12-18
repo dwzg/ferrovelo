@@ -461,6 +461,8 @@ async fn main(spawner: Spawner) -> ! {
     // Calls to the group (wait, SOS), made by touching the drawer.
     let mut calls = ferrovelo_group::Calls::default();
     let mut call_changed = false;
+    // The IO48 hold bar on the paused panel, as drawn (see `Flow::hold`).
+    let mut hold_drawn: Option<u8> = None;
     // Where the current touch started and where it is now.
     let mut touch_from: Option<Point> = None;
     let mut touch_at: Option<Point> = None;
@@ -471,7 +473,10 @@ async fn main(spawner: Spawner) -> ! {
         if ticks > 0 {
             let tick_at = embassy_time::Instant::now() + Duration::from_secs(1);
             let countdown = calls.countdown(embassy_time::Instant::now().as_millis());
-            while !call_changed && action == Action::None && embassy_time::Instant::now() < tick_at
+            while !call_changed
+                && action == Action::None
+                && flow.hold(embassy_time::Instant::now().as_millis()) == hold_drawn
+                && embassy_time::Instant::now() < tick_at
             {
                 Timer::after(Duration::from_millis(50)).await;
                 let now = embassy_time::Instant::now().as_millis();
@@ -548,7 +553,10 @@ async fn main(spawner: Spawner) -> ! {
                     call_changed = true;
                 }
             }
-            if !call_changed && action == Action::None {
+            if !call_changed
+                && action == Action::None
+                && flow.hold(embassy_time::Instant::now().as_millis()) == hold_drawn
+            {
                 Timer::at(tick_at).await;
             }
         }
@@ -844,6 +852,21 @@ async fn main(spawner: Spawner) -> ! {
         // A change of screen or page is a natural moment for a full, clean
         // refresh; within a page, partial updates.
         let new_screen = last_drawn.is_none_or(|d| !d.same_screen(&wanted));
+        // IO48 held to save: redraw only its row of the paused panel, with
+        // a quick partial update, at each step of the bar.
+        // (Not shown over another screen, such as the SOS countdown.)
+        let hold = flow.hold(now_ms);
+        if hold != hold_drawn {
+            hold_drawn = hold;
+            if !new_screen && matches!(wanted, Shown::Ride(..)) {
+                next.copy_from_slice(&shown);
+                let fb = &mut Framebuffer::new(&mut next, Rotation::Portrait);
+                ride::draw_resume(fb, hold).unwrap();
+                show(&mut panel, &mut shown, &next, UpdateMode::Partial, waveform);
+                partials = (partials + 1) % PARTIALS_PER_FULL;
+                continue;
+            }
+        }
         // A call on a ride page: redraw only the bottom band (the drawer)
         // over what is shown, with a quick partial update.
         if call_changed
@@ -875,6 +898,8 @@ async fn main(spawner: Spawner) -> ! {
             continue;
         }
         last_drawn = Some(wanted);
+        // A full draw shows the paused panel with RESUME, not the hold bar.
+        hold_drawn = None;
 
         let start = esp_hal::time::Instant::now();
         let fb = &mut Framebuffer::new(&mut next, Rotation::Portrait);

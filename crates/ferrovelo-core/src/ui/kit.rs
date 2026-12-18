@@ -297,6 +297,47 @@ where
     Ok(())
 }
 
+/// A tab beside a held button: `label` above a bar filled `done` of `of`
+/// steps, growing away from the button. It says to keep holding, and
+/// when the bar is full the hold acts.
+pub fn hold_tab<D>(
+    target: &mut D,
+    area: Rectangle,
+    label: &str,
+    done: u8,
+    of: u8,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    fill(target, area, Gray4::WHITE)?;
+    frame(target, area, 4, Gray4::BLACK)?;
+    let (x, y) = (area.top_left.x, area.top_left.y);
+    let (w, h) = (area.size.width as i32, area.size.height as i32);
+    fill(
+        target,
+        Rectangle::new(Point::new(x, y + h / 2 - 14), Size::new(10, 28)),
+        Gray4::BLACK,
+    )?;
+    let inner = w - 24 - 24;
+    font::fit(&[&font::TEXT, &font::LABEL], label, inner).draw(
+        target,
+        label,
+        Point::new(x + 24 + inner / 2, y + 30),
+        Align::Center,
+        VAlign::CapMiddle,
+        Gray4::BLACK,
+    )?;
+    let bar = Rectangle::new(Point::new(x + 24, y + 54), Size::new(inner as u32, 26));
+    frame(target, bar, 3, Gray4::BLACK)?;
+    let filled = inner * i32::from(done.min(of)) / i32::from(of.max(1));
+    fill(
+        target,
+        Rectangle::new(bar.top_left, Size::new(filled as u32, bar.size.height)),
+        Gray4::BLACK,
+    )
+}
+
 /// Slim marks on the left edge beside BOOT and IO48, on the ride pages
 /// while riding: they show where the buttons are and cover nothing.
 pub fn side_marks<D>(target: &mut D) -> Result<(), D::Error>

@@ -282,7 +282,29 @@ where
         VAlign::CapMiddle,
         Gray4::BLACK,
     )?;
-    kit::side_tab(target, PAUSED_RESUME, "RESUME", true)
+    draw_resume(target, None)
+}
+
+/// The row beside IO48 on the paused panel: RESUME, or while IO48 is held
+/// to save and end, a bar filling up to it (`hold`, from
+/// [`Flow::hold`](crate::flow::Flow::hold)). Enough to redraw on its own.
+pub fn draw_resume<D>(target: &mut D, hold: Option<u8>) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let w = target.bounding_box().size.width;
+    let row = kit::io48_tab(w);
+    kit::fill(target, row, Gray4::WHITE)?;
+    match hold {
+        None => kit::side_tab(target, PAUSED_RESUME, "RESUME", true),
+        Some(step) => kit::hold_tab(
+            target,
+            kit::io48_tab(w - MARGIN as u32),
+            "KEEP HOLDING TO SAVE",
+            step,
+            crate::flow::HOLD_STEPS,
+        ),
+    }
 }
 
 /// Draws only the status row, over what is there.

@@ -8,7 +8,8 @@
 //! - **IO48** runs the ride. A press starts, pauses and resumes it (and
 //!   resumes a ride just saved). Held 3 s while paused, it saves and ends
 //!   it; the hold acts as soon as it is long enough, so the rider knows
-//!   when to let go.
+//!   when to let go. From [`HOLD_SHOW_MS`] a bar fills up beside IO48
+//!   (see [`Flow::hold`]); letting go before it is full does nothing.
 //!
 //! Either button acknowledges an alert (another rider's SOS). The board
 //! goes to sleep by itself: [`SUMMARY_SLEEP_MS`] after a ride is saved, or
@@ -23,6 +24,10 @@ pub const LONG_HOLD_MS: u64 = 3_000;
 pub const SUMMARY_SLEEP_MS: u64 = 5 * 60 * 1000;
 /// With no ride going, the board sleeps this long after the last input.
 pub const IDLE_SLEEP_MS: u64 = 15 * 60 * 1000;
+/// An IO48 hold while paused shows its bar from this long on.
+pub const HOLD_SHOW_MS: u64 = 500;
+/// The hold bar fills in this many steps: each a partial update.
+pub const HOLD_STEPS: u8 = 5;
 /// Presses shorter than this are contact bounce.
 const BOUNCE_MS: u64 = 30;
 
@@ -85,6 +90,8 @@ enum Gesture {
     None,
     /// Released before the long hold.
     Press,
+    /// Released before the long hold, but after [`HOLD_SHOW_MS`].
+    LetGo,
     /// Held for [`LONG_HOLD_MS`]: reported once, while still held.
     LongHold,
 }
@@ -105,14 +112,21 @@ impl Key {
             }
             (false, Some(at)) => {
                 self.pressed_at = None;
-                if self.long_done || now_ms - at < BOUNCE_MS {
-                    Gesture::None
-                } else {
-                    Gesture::Press
+                match now_ms - at {
+                    _ if self.long_done => Gesture::None,
+                    ms if ms < BOUNCE_MS => Gesture::None,
+                    ms if ms < HOLD_SHOW_MS => Gesture::Press,
+                    _ => Gesture::LetGo,
                 }
             }
             _ => Gesture::None,
         }
+    }
+
+    /// How long it has been held, if it is and the long hold is not done.
+    fn held_ms(&self, now_ms: u64) -> Option<u64> {
+        let at = self.pressed_at.filter(|_| !self.long_done)?;
+        Some(now_ms.saturating_sub(at))
     }
 }
 
@@ -171,6 +185,20 @@ impl Flow {
             .checked_sub(now_ms)
             .filter(|&ms| ms > 0)?;
         Some(left.div_ceil(60_000) as u8)
+    }
+
+    /// How far the IO48 hold to save and end has got, in steps of
+    /// [`HOLD_STEPS`] (the last one is when it acts), or `None` when there
+    /// is no bar to show: not paused, not held, or not held long enough
+    /// to be more than a press.
+    pub fn hold(&self, now_ms: u64) -> Option<u8> {
+        if self.screen != Screen::Ride || !self.paused() {
+            return None;
+        }
+        let held = self.io48.held_ms(now_ms).filter(|&ms| ms >= HOLD_SHOW_MS)?;
+        let span = LONG_HOLD_MS - HOLD_SHOW_MS;
+        let step = 1 + (held - HOLD_SHOW_MS) * u64::from(HOLD_STEPS - 1) / span;
+        Some(step.min(u64::from(HOLD_STEPS)) as u8)
     }
 
     /// Whether the board should go to sleep now.
@@ -240,7 +268,7 @@ impl Flow {
             self.last_input = now_ms;
         }
         match self.boot.update(pressed, now_ms) {
-            Gesture::Press => self.boot_press(),
+            Gesture::Press | Gesture::LetGo => self.boot_press(),
             _ => Action::None,
         }
     }
@@ -299,6 +327,8 @@ impl Flow {
                 self.ride = RideState::Paused;
                 Action::Pause
             }
+            // A hold to save let go of early: nothing, but the bar goes.
+            (Screen::Ride, RideState::Paused, Gesture::LetGo) => Action::Redraw,
             (Screen::Ride, RideState::Paused, Gesture::Press) => {
                 self.ride = RideState::Riding;
                 Action::Resume
@@ -389,6 +419,29 @@ mod tests {
         // A long hold of BOOT does nothing.
         f.boot(true, 10_000);
         assert_eq!(f.boot(true, 10_000 + LONG_HOLD_MS), Action::None);
+    }
+
+    #[test]
+    fn the_hold_bar_fills_and_letting_go_early_does_nothing() {
+        let mut f = Flow::new(false);
+        f.ride_started();
+        io48(&mut f, 0);
+        assert!(f.paused());
+        f.io48(true, 1_000);
+        assert_eq!(f.hold(1_000 + HOLD_SHOW_MS - 1), None);
+        assert_eq!(f.hold(1_000 + HOLD_SHOW_MS), Some(1));
+        assert_eq!(f.hold(1_000 + LONG_HOLD_MS - 1), Some(HOLD_STEPS - 1));
+        // Let go at 2 s: still paused, and the bar goes.
+        f.io48(true, 3_000);
+        assert_eq!(f.io48(false, 3_000), Action::Redraw);
+        assert!(f.paused());
+        assert_eq!(f.hold(3_000), None);
+        // A slow BOOT press still turns the page.
+        f.boot(true, 4_000);
+        assert_eq!(f.boot(false, 5_000), Action::Redraw);
+        // Held to the end, it saves; no bar on the summary.
+        assert_eq!(io48_long(&mut f, 6_000), Action::End);
+        assert_eq!(f.hold(6_000 + LONG_HOLD_MS + 100), None);
     }
 
     #[test]

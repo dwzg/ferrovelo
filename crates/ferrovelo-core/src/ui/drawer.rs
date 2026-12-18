@@ -357,7 +357,7 @@ where
         target,
         save_button(area),
         "SAVE & END",
-        Some((Button::Io48, "or hold 3 s")),
+        Some((Button::Io48, "hold 3 s")),
         false,
     )
 }
