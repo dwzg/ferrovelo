@@ -53,13 +53,14 @@ const fn road(width: f32) -> LineStyle {
 }
 
 pub fn area(class: Class) -> Option<AreaStyle> {
+    // The panel darkens fast: levels 9-14 are 6..1 pulses (see
+    // `Waveform::DEFAULT`). Large areas stay light so that paths and labels
+    // drawn over them keep their contrast; small buildings can be dark.
     let luma = match class {
-        Class::Farmland | Class::Residential => 14,
-        Class::Grass | Class::Industrial => 13,
-        Class::Glacier => 14,
-        Class::Rock => 12,
-        Class::Wood => 11,
-        Class::Water => 9,
+        Class::Farmland | Class::Residential | Class::Glacier => 14,
+        Class::Grass | Class::Industrial | Class::Rock => 13,
+        Class::Wood => 12,
+        Class::Water => 11,
         Class::Building => 10,
         _ => return None,
     };
