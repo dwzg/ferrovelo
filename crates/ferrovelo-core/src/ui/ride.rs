@@ -243,7 +243,46 @@ where
         }
     }
     draw_band(target, data, page, w, h)?;
+    if data.paused {
+        draw_paused(target, w)?;
+    } else {
+        kit::side_marks(target)?;
+    }
     draw_status_bar(target, data, page)
+}
+
+/// Where the paused panel starts: the data page's last row of fields
+/// above the bottom band, which a pause covers.
+pub const PAUSE_TOP: i32 = 546;
+/// RESUME, the tab beside IO48 while paused.
+pub const PAUSED_RESUME: Rectangle = kit::io48_tab(300);
+
+/// The upper part of the paused panel: tabs beside both buttons. The
+/// bottom band below shows SAVE & END (see `drawer`).
+fn draw_paused<D>(target: &mut D, w: i32) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let area = Rectangle::new(
+        Point::new(0, PAUSE_TOP),
+        Size::new(w as u32, (DRAWER_TOP - PAUSE_TOP) as u32),
+    );
+    kit::fill(target, area, Gray4::WHITE)?;
+    kit::hatch(
+        target,
+        Rectangle::new(area.top_left, Size::new(w as u32, 10)),
+        2,
+    )?;
+    kit::side_tab(target, kit::BOOT_TAB, "NEXT PAGE", false)?;
+    font::MEDIUM.draw(
+        target,
+        "PAUSED",
+        Point::new(w - MARGIN, kit::BOOT_Y),
+        Align::Right,
+        VAlign::CapMiddle,
+        Gray4::BLACK,
+    )?;
+    kit::side_tab(target, PAUSED_RESUME, "RESUME", true)
 }
 
 /// Draws only the status row, over what is there.

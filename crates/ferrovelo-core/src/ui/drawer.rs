@@ -11,7 +11,6 @@ use super::font::{self, Align, VAlign};
 use super::group::Call;
 use super::kit::{self, Button, MARGIN, RULE};
 use super::nav::{self, NavPanel, TurnIcon};
-use crate::flow::Target;
 use crate::fmt_buf;
 
 /// A climb in progress, as the drawer shows it.
@@ -339,56 +338,26 @@ where
     Ok(())
 }
 
-/// The touch buttons of the paused drawer, in the bottom band `area`.
-pub fn paused_buttons(area: Rectangle) -> [(Rectangle, Target); 2] {
-    let top = area.top_left.y + 78;
-    let gap = 16;
-    let w = (area.size.width as i32 - 2 * MARGIN - gap) / 2;
-    let size = Size::new(w as u32, 122);
-    [
-        (
-            Rectangle::new(Point::new(MARGIN, top), size),
-            Target::Resume,
-        ),
-        (
-            Rectangle::new(Point::new(MARGIN + w + gap, top), size),
-            Target::SaveAndEnd,
-        ),
-    ]
+/// SAVE & END in the paused drawer, in the bottom band `area`. RESUME is
+/// the tab beside IO48, above the band (see `ride`).
+pub fn save_button(area: Rectangle) -> Rectangle {
+    Rectangle::new(
+        area.top_left + Point::new(MARGIN, 24),
+        Size::new(area.size.width - 2 * MARGIN as u32, 140),
+    )
 }
 
 fn paused<D>(target: &mut D, area: Rectangle) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
 {
-    let (x, y) = (area.top_left.x, area.top_left.y);
-    kit::hatch(
-        target,
-        Rectangle::new(area.top_left, Size::new(area.size.width, 16)),
-        2,
-    )?;
+    kit::fill(target, area, Gray4::WHITE)?;
     rule(target, area)?;
-    font::TEXT.draw(
-        target,
-        "PAUSED",
-        Point::new(x + MARGIN, y + 62),
-        Align::Left,
-        VAlign::Baseline,
-        Gray4::BLACK,
-    )?;
-    let [(resume, _), (end, _)] = paused_buttons(area);
     kit::touch_button(
         target,
-        resume,
-        "RESUME",
-        Some((Button::Io48, "press")),
-        true,
-    )?;
-    kit::touch_button(
-        target,
-        end,
+        save_button(area),
         "SAVE & END",
-        Some((Button::Io48, "hold 3 s")),
+        Some((Button::Io48, "or hold 3 s")),
         false,
     )
 }

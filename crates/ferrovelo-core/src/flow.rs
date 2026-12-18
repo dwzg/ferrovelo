@@ -62,17 +62,15 @@ pub enum Action {
     ResumeEnded,
 }
 
-/// A button on the touch screen. There are none on the ride pages while
-/// riding: touch is for before, during a pause and after the ride.
+/// A button on the touch screen. The tabs beside BOOT and IO48 do what a
+/// press of that button does; SAVE & END is the one touch-only button.
+/// There are none on the ride pages while riding: touch is for before,
+/// during a pause and after the ride.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    Start,
-    Resume,
+    Boot,
+    Io48,
     SaveAndEnd,
-    /// Resume the ride just saved.
-    ResumeEnded,
-    /// Leave the summary for the ready screen.
-    Done,
 }
 
 /// A press-or-hold button.
@@ -241,9 +239,39 @@ impl Flow {
         if pressed {
             self.last_input = now_ms;
         }
-        if self.boot.update(pressed, now_ms) != Gesture::Press {
+        match self.boot.update(pressed, now_ms) {
+            Gesture::Press => self.boot_press(),
+            _ => Action::None,
+        }
+    }
+
+    /// IO48's state at `now_ms`; call every 50 ms or so.
+    pub fn io48(&mut self, pressed: bool, now_ms: u64) -> Action {
+        if pressed {
+            self.last_input = now_ms;
+        }
+        match self.io48.update(pressed, now_ms) {
+            Gesture::None => Action::None,
+            gesture => self.io48_gesture(gesture, now_ms),
+        }
+    }
+
+    /// A button on the touch screen was tapped. Ignored on the ride pages
+    /// while riding, where there are none.
+    pub fn tap(&mut self, target: Target, now_ms: u64) -> Action {
+        self.last_input = now_ms;
+        if self.screen == Screen::Ride && self.ride == RideState::Riding {
             return Action::None;
         }
+        match target {
+            Target::Boot => self.boot_press(),
+            Target::Io48 => self.io48_gesture(Gesture::Press, now_ms),
+            Target::SaveAndEnd if self.screen == Screen::Ride && self.paused() => self.end(now_ms),
+            Target::SaveAndEnd => Action::None,
+        }
+    }
+
+    fn boot_press(&mut self) -> Action {
         match self.screen {
             Screen::SosReceived(name) => self.acknowledge(name),
             Screen::Ready => self.screen = Screen::Ride,
@@ -256,15 +284,7 @@ impl Flow {
         Action::Redraw
     }
 
-    /// IO48's state at `now_ms`; call every 50 ms or so.
-    pub fn io48(&mut self, pressed: bool, now_ms: u64) -> Action {
-        if pressed {
-            self.last_input = now_ms;
-        }
-        let gesture = self.io48.update(pressed, now_ms);
-        if gesture == Gesture::None {
-            return Action::None;
-        }
+    fn io48_gesture(&mut self, gesture: Gesture, now_ms: u64) -> Action {
         match (self.screen, self.ride, gesture) {
             (Screen::SosReceived(name), ..) => {
                 self.acknowledge(name);
@@ -285,32 +305,6 @@ impl Flow {
             }
             (Screen::Ride, RideState::Paused, _) => self.end(now_ms),
             (Screen::Summary, ..) if self.resume_left_min(now_ms).is_some() => self.resume_ended(),
-            _ => Action::None,
-        }
-    }
-
-    /// A button on the touch screen was tapped.
-    pub fn tap(&mut self, target: Target, now_ms: u64) -> Action {
-        self.last_input = now_ms;
-        match (target, self.screen, self.ride) {
-            (Target::Start, Screen::Ready | Screen::Ride, RideState::Idle) => {
-                self.screen = Screen::Ride;
-                self.ride = RideState::Riding;
-                Action::Start
-            }
-            (Target::Resume, Screen::Ride, RideState::Paused) => {
-                self.ride = RideState::Riding;
-                Action::Resume
-            }
-            (Target::SaveAndEnd, Screen::Ride, RideState::Paused) => self.end(now_ms),
-            (Target::ResumeEnded, Screen::Summary, _) if self.resume_left_min(now_ms).is_some() => {
-                self.resume_ended()
-            }
-            (Target::Done, Screen::Summary, _) => {
-                self.screen = Screen::Ready;
-                self.ended_at = None;
-                Action::Redraw
-            }
             _ => Action::None,
         }
     }
@@ -456,27 +450,24 @@ mod tests {
     }
 
     #[test]
-    fn taps_work_only_where_their_button_is() {
+    fn taps_do_what_the_buttons_do_but_not_while_riding() {
         let mut f = Flow::new(false);
-        assert_eq!(f.tap(Target::Resume, 0), Action::None);
-        assert_eq!(f.tap(Target::Start, 0), Action::Start);
-        // Riding: no touch buttons.
-        for t in [
-            Target::Start,
-            Target::Resume,
-            Target::SaveAndEnd,
-            Target::Done,
-        ] {
+        assert_eq!(f.tap(Target::SaveAndEnd, 0), Action::None);
+        assert_eq!(f.tap(Target::Io48, 0), Action::Start);
+        // Riding: no touch.
+        for t in [Target::Boot, Target::Io48, Target::SaveAndEnd] {
             assert_eq!(f.tap(t, 1_000), Action::None);
         }
         io48(&mut f, 2_000);
-        assert_eq!(f.tap(Target::Resume, 3_000), Action::Resume);
+        assert_eq!(f.tap(Target::Boot, 2_500), Action::Redraw);
+        assert_eq!(f.page(), Page::Map);
+        assert_eq!(f.tap(Target::Io48, 3_000), Action::Resume);
         io48(&mut f, 4_000);
         assert_eq!(f.tap(Target::SaveAndEnd, 5_000), Action::End);
-        assert_eq!(f.tap(Target::ResumeEnded, 6_000), Action::ResumeEnded);
+        assert_eq!(f.tap(Target::Io48, 6_000), Action::ResumeEnded);
         io48(&mut f, 7_000);
         f.tap(Target::SaveAndEnd, 8_000);
-        assert_eq!(f.tap(Target::Done, 9_000), Action::Redraw);
+        assert_eq!(f.tap(Target::Boot, 9_000), Action::Redraw);
         assert_eq!(f.screen(), Screen::Ready);
     }
 

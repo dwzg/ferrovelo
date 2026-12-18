@@ -180,8 +180,28 @@ is standing still. PWR and RST on the right side are left to the board.
 | **IO48** press | start, pause, resume (and resume a ride just saved) |
 | **IO48** hold 3 s | while paused: save and end; acts at 3 s, so you know when to let go |
 | either button | "seen" on another rider's SOS; cancels the SOS countdown |
-| **touch** | buttons on the ready screen (START), the paused drawer (RESUME, SAVE & END) and the summary (RESUME, DONE); each names the key that does the same. None on the ride pages while riding |
+| **touch** | the tabs beside the buttons, and SAVE & END while paused; only on the ready screen, while paused and on the summary, never on the ride pages while riding |
 | **touch** the bottom band (group ride) | "wait for me" on or off; hold 3 s for the SOS countdown (5 s, a tap or press cancels it), hold 3 s again to end the SOS |
+
+**Tabs beside the buttons.** Like an e-reader, the screen says what each
+button does right beside it: BOOT sits at y 585 and IO48 at y 698 on the
+left edge (portrait). While riding, slim black marks show where they are
+and cover nothing. Everywhere else, each tab is labelled, and on the
+screens where touch works, touching it does what pressing the button does:
+
+| Screen | beside BOOT | beside IO48 |
+|---|---|---|
+| Riding | mark | mark |
+| Paused | NEXT PAGE | RESUME (SAVE & END below, in the bottom band) |
+| Ready | RIDE PAGES | START |
+| Ride saved | DONE | RESUME, with the minutes left |
+| SOS countdown | CANCEL | CANCEL |
+| A rider's SOS | SEEN | SEEN |
+| Asleep | WAKE | |
+
+The layouts leave the left edge free at those heights where a tab is
+labelled. BOOT's tabs are outlined and small, IO48's black and big: IO48
+starts and stops things.
 
 A ride also starts by itself when you ride off. Pausing stops recording
 points: the gap counts neither as distance nor as riding time. There is no
@@ -208,8 +228,6 @@ cross wherever the screen is touched.
 
 ## Not built yet
 
-- Tabs on the screen edge beside BOOT and IO48 that say what each does
-  now, like an e-reader's (needs the button positions measured).
 - A "keep holding" fill bar while IO48 is held.
 - Touch setup before the ride: choosing the route, pairing sensors.
 - Climb detection that fills `RideData::climb`. That needs elevation along

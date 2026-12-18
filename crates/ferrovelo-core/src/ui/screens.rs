@@ -6,8 +6,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Circle, PrimitiveStyle, Rectangle, Triangle};
 
 use super::font::{self, Align, VAlign};
-use super::kit::{self, Button, MARGIN, STATUS_H, Status};
-use crate::flow::Target;
+use super::kit::{self, MARGIN, STATUS_H, Status};
 use crate::fmt_buf;
 
 /// One line of the ready screen's checklist.
@@ -35,21 +34,12 @@ where
     D: DrawTarget<Color = Gray4>,
 {
     let w = target.bounding_box().size.width as i32;
-    let h = target.bounding_box().size.height as i32;
     target.clear(Gray4::WHITE)?;
     kit::status_row(target, w, status)?;
-    let mut y = STATUS_H + 40;
-    font::MEDIUM.draw(
-        target,
-        "Ready",
-        Point::new(MARGIN, y + font::MEDIUM.cap),
-        Align::Left,
-        VAlign::Baseline,
-        Gray4::BLACK,
-    )?;
-    y += font::MEDIUM.cap + 36;
-    // Five rows end above the START button.
-    let row_h = 92;
+    // No title: the checks, and START beside IO48, say it all.
+    let mut y = STATUS_H + 12;
+    // Five rows end above the tabs beside the buttons.
+    let row_h = 96;
     for item in items {
         kit::hline(target, MARGIN, w - MARGIN, y, kit::RULE)?;
         let c = Point::new(MARGIN + 18, y + row_h / 2);
@@ -78,7 +68,7 @@ where
         f.draw(
             target,
             item.detail,
-            Point::new(tx, y + row_h - 12),
+            Point::new(tx, y + row_h - 14),
             Align::Left,
             VAlign::Baseline,
             Gray4::BLACK,
@@ -86,17 +76,12 @@ where
         y += row_h;
     }
     kit::hline(target, MARGIN, w - MARGIN, y, kit::RULE)?;
-    kit::touch_button(
-        target,
-        READY_START,
-        "START",
-        Some((Button::Io48, "press")),
-        true,
-    )?;
-    font::LABEL.draw(
+    kit::side_tab(target, kit::BOOT_TAB, "RIDE PAGES", false)?;
+    kit::side_tab(target, READY_START, "START", true)?;
+    font::TEXT.draw(
         target,
         "or just ride off",
-        Point::new(w / 2, h - 70),
+        Point::new(w / 2, kit::IO48_Y + 120),
         Align::Center,
         VAlign::Baseline,
         Gray4::BLACK,
@@ -104,31 +89,10 @@ where
     Ok(())
 }
 
-/// The ready screen's touch button.
-pub const READY_START: Rectangle = Rectangle::new(Point::new(MARGIN, 672), Size::new(500, 150));
-
-/// The summary's touch buttons: RESUME while the ride can be resumed, and
-/// DONE.
-pub fn summary_buttons(resume: bool) -> [Option<(Rectangle, Target)>; 2] {
-    let (top, h) = (842, 108);
-    if resume {
-        let gap = 16;
-        let w = (540 - 2 * MARGIN - gap) / 2;
-        [
-            Some((
-                Rectangle::new(Point::new(MARGIN, top), Size::new(w as u32, h)),
-                Target::ResumeEnded,
-            )),
-            Some((
-                Rectangle::new(Point::new(MARGIN + w + gap, top), Size::new(w as u32, h)),
-                Target::Done,
-            )),
-        ]
-    } else {
-        let full = Rectangle::new(Point::new(MARGIN, top), Size::new(500, h));
-        [Some((full, Target::Done)), None]
-    }
-}
+/// The ready screen's START, beside IO48.
+pub const READY_START: Rectangle = kit::io48_tab(520);
+/// The summary's RESUME, beside IO48.
+pub const SUMMARY_RESUME: Rectangle = kit::io48_tab(300);
 
 /// What the end-of-ride screen shows.
 pub struct Summary<'a> {
@@ -164,7 +128,7 @@ where
     // Distance as the hero.
     let km = fmt_buf!(12, "{}", s.distance_m / 1000);
     let tenth = fmt_buf!(6, ".{}", s.distance_m % 1000 / 100);
-    let base = y + 60 + font::HERO.cap;
+    let base = y + 40 + font::HERO.cap;
     let r = font::HERO.draw(
         target,
         km.as_str(),
@@ -190,9 +154,9 @@ where
         Gray4::BLACK,
     )?;
 
-    // Profile: a solid silhouette of the ride.
-    let pt = base + 40;
-    let ph = 150;
+    // Profile: a solid silhouette of the ride, below the tabs.
+    let pt = kit::IO48_Y + 48 + 40;
+    let ph = h - pt - MARGIN;
     if s.profile.len() >= 2 {
         let lo = *s.profile.iter().min().unwrap_or(&0) as i32;
         let hi = (*s.profile.iter().max().unwrap_or(&0) as i32).max(lo + 50);
@@ -212,8 +176,8 @@ where
         }
     }
 
-    // Four numbers in a grid.
-    let gt = pt + ph + 30;
+    // Four numbers in a grid, above the tabs.
+    let gt = base + 14;
     let mins = s.moving_time_s / 60;
     let time = fmt_buf!(12, "{}:{:02}", mins / 60, mins % 60);
     let avg = s.distance_m as u64 * 36 / s.moving_time_s.max(1) as u64;
@@ -227,7 +191,7 @@ where
         ("TOP SPEED", "KM/H", max.as_str()),
     ];
     let cw = w / 2;
-    let ch = 150;
+    let ch = (kit::BOOT_Y - 26 - 12 - gt) / 2;
     for (i, (name, unit, value)) in cells.iter().enumerate() {
         let cell = Rectangle::new(
             Point::new((i as i32 % 2) * cw, gt + (i as i32 / 2) * ch),
@@ -240,23 +204,22 @@ where
                 2,
             )?;
         }
-        kit::field(target, cell, name, unit, value, &[&font::MEDIUM], false)?;
+        kit::compact_field(target, cell, name, unit, value)?;
     }
 
-    let left = s.resume_min.map(|m| fmt_buf!(16, "{} min", m));
-    for (area, t) in summary_buttons(s.resume_min.is_some())
-        .into_iter()
-        .flatten()
-    {
-        match t {
-            Target::ResumeEnded => {
-                let key = left.as_ref().map_or("", |l| l.as_str());
-                kit::touch_button(target, area, "RESUME", Some((Button::Io48, key)), false)?
-            }
-            _ => kit::touch_button(target, area, "DONE", Some((Button::Boot, "press")), true)?,
-        }
+    kit::side_tab(target, kit::BOOT_TAB, "DONE", false)?;
+    if let Some(m) = s.resume_min {
+        kit::side_tab(target, SUMMARY_RESUME, "RESUME", true)?;
+        let left = fmt_buf!(16, "{} min left", m);
+        font::TEXT.draw(
+            target,
+            left.as_str(),
+            Point::new(SUMMARY_RESUME.size.width as i32 + 20, kit::IO48_Y),
+            Align::Left,
+            VAlign::CapMiddle,
+            Gray4::BLACK,
+        )?;
     }
-    let _ = h;
     Ok(())
 }
 
@@ -274,7 +237,7 @@ where
     font::MEDIUM.draw(
         target,
         "SOS",
-        Point::new(w / 2, 220),
+        Point::new(w / 2, 150),
         Align::Center,
         VAlign::Baseline,
         ink,
@@ -282,7 +245,7 @@ where
     font::TEXT.draw(
         target,
         "goes to the group in",
-        Point::new(w / 2, 300),
+        Point::new(w / 2, 220),
         Align::Center,
         VAlign::Baseline,
         ink,
@@ -291,7 +254,7 @@ where
     font::HERO.draw(
         target,
         n.as_str(),
-        Point::new(w / 2, 560),
+        Point::new(w / 2, 430),
         Align::Center,
         VAlign::Baseline,
         ink,
@@ -299,7 +262,7 @@ where
     font::TEXT.draw(
         target,
         "with where you are",
-        Point::new(w / 2, 640),
+        Point::new(w / 2, 500),
         Align::Center,
         VAlign::Baseline,
         ink,
@@ -324,6 +287,8 @@ where
         Align::Center,
         Gray4::WHITE,
     )?;
+    kit::side_tab(target, alert_tab(kit::BOOT_TAB), "CANCEL", true)?;
+    kit::side_tab(target, alert_tab(kit::io48_tab(0)), "CANCEL", true)?;
     Ok(())
 }
 
@@ -340,7 +305,7 @@ where
     D: DrawTarget<Color = Gray4>,
 {
     let area = target.bounding_box();
-    let (w, h) = (area.size.width as i32, area.size.height as i32);
+    let w = area.size.width as i32;
     target.clear(Gray4::BLACK)?;
     let white = Gray4::WHITE;
     kit::label(
@@ -394,17 +359,17 @@ where
     font::TEXT.draw(
         target,
         heard.as_str(),
-        Point::new(w / 2, 750),
+        Point::new(w / 2, 800),
         Align::Center,
         VAlign::Baseline,
         white,
     )?;
-    kit::button_hint(
-        target,
-        Button::Boot,
-        "seen",
-        Point::new(w / 2, h - 90),
-        Align::Center,
-        true,
-    )
+    // White tabs on the black screen.
+    kit::side_tab(target, alert_tab(kit::BOOT_TAB), "SEEN", false)?;
+    kit::side_tab(target, alert_tab(kit::io48_tab(0)), "SEEN", false)
+}
+
+/// A narrow tab on an alert screen, to leave the middle free.
+fn alert_tab(tab: Rectangle) -> Rectangle {
+    Rectangle::new(tab.top_left, Size::new(160, tab.size.height))
 }

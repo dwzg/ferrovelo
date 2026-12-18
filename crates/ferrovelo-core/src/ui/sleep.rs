@@ -7,7 +7,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 
 use super::font::{self, Align, VAlign};
-use super::kit::{self, Button, MARGIN};
+use super::kit::{self, MARGIN};
 use crate::fmt_buf;
 
 /// The ride recorded before going to sleep.
@@ -31,7 +31,7 @@ where
     D: DrawTarget<Color = Gray4>,
 {
     let size = target.bounding_box().size;
-    let (w, h) = (size.width as i32, size.height as i32);
+    let w = size.width as i32;
     target.clear(Gray4::WHITE)?;
     let black = Gray4::BLACK;
 
@@ -101,30 +101,16 @@ where
             ("RIDE TIME", "H:MM", time.as_str()),
             ("ASCENT", "M", ascent.as_str()),
         ];
-        let row_h = 150;
+        // Three lines, above the tab beside BOOT.
+        let row_h = (kit::BOOT_TAB.top_left.y - 16 - y) / 3;
         for (name, unit, value) in rows {
             let cell = Rectangle::new(Point::new(0, y), Size::new(w as u32, row_h as u32));
             kit::hline(target, 0, w, y, kit::RULE)?;
-            kit::field(
-                target,
-                cell,
-                name,
-                unit,
-                value,
-                &[&font::BIG, &font::MEDIUM],
-                false,
-            )?;
+            kit::list_row(target, cell, name, unit, value)?;
             y += row_h;
         }
         kit::hline(target, 0, w, y, kit::RULE)?;
     }
 
-    kit::button_hint(
-        target,
-        Button::Boot,
-        "press to wake",
-        Point::new(w / 2, h - 70),
-        Align::Center,
-        false,
-    )
+    kit::side_tab(target, kit::BOOT_TAB, "WAKE", false)
 }

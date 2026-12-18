@@ -1028,21 +1028,30 @@ async fn main(spawner: Spawner) -> ! {
     }
 }
 
-/// The buttons on the touch screen as it is now. None on the ride pages
-/// while riding.
-fn touch_targets(flow: &Flow, calling: bool, now_ms: u64) -> [Option<(Rectangle, Target)>; 2] {
+/// The buttons on the touch screen as it is now: the tabs beside BOOT and
+/// IO48, and SAVE & END. None on the ride pages while riding.
+fn touch_targets(flow: &Flow, calling: bool, now_ms: u64) -> [Option<(Rectangle, Target)>; 3] {
+    let boot = Some((kit::BOOT_TAB, Target::Boot));
     match flow.screen() {
-        Screen::Ready => [Some((screens::READY_START, Target::Start)), None],
-        // The paused drawer, unless the rider's own call covers it.
-        Screen::Ride if flow.paused() && !calling => {
+        Screen::Ready => [boot, Some((screens::READY_START, Target::Io48)), None],
+        Screen::Ride if flow.paused() => {
             let band = Rectangle::new(
                 Point::new(0, kit::DRAWER_TOP),
                 Size::new(540, (960 - kit::DRAWER_TOP) as u32),
             );
-            drawer::paused_buttons(band).map(Some)
+            // The rider's own call covers SAVE & END.
+            let save = (!calling).then_some((drawer::save_button(band), Target::SaveAndEnd));
+            [boot, Some((ride::PAUSED_RESUME, Target::Io48)), save]
         }
-        Screen::Summary => screens::summary_buttons(flow.resume_left_min(now_ms).is_some()),
-        _ => [None, None],
+        Screen::Summary => {
+            let resume = flow.resume_left_min(now_ms).is_some();
+            [
+                boot,
+                resume.then_some((screens::SUMMARY_RESUME, Target::Io48)),
+                None,
+            ]
+        }
+        _ => [None, None, None],
     }
 }
 

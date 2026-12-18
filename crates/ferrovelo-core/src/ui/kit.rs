@@ -153,6 +153,166 @@ pub enum Button {
     Touch,
 }
 
+/// A field for screens read standing still, in less height than
+/// [`field`]: name and unit on top, the value below in [`font::MEDIUM`].
+/// Needs about 120 px.
+pub fn compact_field<D>(
+    target: &mut D,
+    area: Rectangle,
+    name: &str,
+    unit: &str,
+    value: &str,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let (x, y) = (area.top_left.x, area.top_left.y);
+    let (w, h) = (area.size.width as i32, area.size.height as i32);
+    let pad = 12;
+    let r = label(
+        target,
+        name,
+        Point::new(x + pad + 4, y + pad),
+        Align::Left,
+        Gray4::BLACK,
+    )?;
+    // The unit only if it fits beside the name.
+    let room = w - 2 * (pad + 4) - r.size.width as i32 - 12;
+    if font::LABEL.width(unit, TRACKING) <= room {
+        label(
+            target,
+            unit,
+            Point::new(x + w - pad - 4, y + pad),
+            Align::Right,
+            Gray4::BLACK,
+        )?;
+    }
+    font::MEDIUM.draw(
+        target,
+        value,
+        Point::new(x + w - pad - 4, y + h - pad),
+        Align::Right,
+        VAlign::Baseline,
+        Gray4::BLACK,
+    )?;
+    Ok(())
+}
+
+/// One line of a list: "DISTANCE KM" on the left, the value on the right.
+pub fn list_row<D>(
+    target: &mut D,
+    area: Rectangle,
+    name: &str,
+    unit: &str,
+    value: &str,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let y = area.center().y;
+    let r = label(
+        target,
+        name,
+        Point::new(area.top_left.x + MARGIN, y - font::LABEL.cap / 2),
+        Align::Left,
+        Gray4::BLACK,
+    )?;
+    label(
+        target,
+        unit,
+        Point::new(
+            r.top_left.x + r.size.width as i32 + 10,
+            y - font::LABEL.cap / 2,
+        ),
+        Align::Left,
+        Gray4::BLACK,
+    )?;
+    font::MEDIUM.draw(
+        target,
+        value,
+        Point::new(area.top_left.x + area.size.width as i32 - MARGIN, y),
+        Align::Right,
+        VAlign::CapMiddle,
+        Gray4::BLACK,
+    )?;
+    Ok(())
+}
+
+/// Where BOOT sits beside the screen, on the left edge (portrait y).
+pub const BOOT_Y: i32 = 585;
+/// Where IO48 sits, below BOOT.
+pub const IO48_Y: i32 = 698;
+
+/// The tab beside BOOT: small, as BOOT never starts or ends anything.
+pub const BOOT_TAB: Rectangle = Rectangle::new(Point::new(0, BOOT_Y - 26), Size::new(240, 52));
+
+/// The tab beside IO48, `width` wide: big, as it starts and stops rides.
+pub const fn io48_tab(width: u32) -> Rectangle {
+    Rectangle::new(Point::new(0, IO48_Y - 48), Size::new(width, 96))
+}
+
+/// The tab for `button` on the left edge, beside the button itself, saying
+/// what it does now. On the screens where touch works, touching the tab
+/// does the same as pressing the button. `primary` is the black one.
+pub fn side_tab<D>(
+    target: &mut D,
+    area: Rectangle,
+    label: &str,
+    primary: bool,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let (fg, bg) = if primary {
+        (Gray4::WHITE, Gray4::BLACK)
+    } else {
+        (Gray4::BLACK, Gray4::WHITE)
+    };
+    fill(target, area, bg)?;
+    if !primary {
+        frame(target, area, 4, Gray4::BLACK)?;
+    }
+    // A notch at the edge, pointing at the button.
+    let (x, y) = (area.top_left.x, area.center().y);
+    fill(
+        target,
+        Rectangle::new(Point::new(x, y - 14), Size::new(10, 28)),
+        fg,
+    )?;
+    let w = area.size.width as i32 - 24 - 12;
+    let fonts: &[&font::Font] = if area.size.height >= 90 {
+        &[&font::MEDIUM, &font::TEXT, &font::LABEL]
+    } else {
+        &[&font::TEXT, &font::LABEL]
+    };
+    let f = font::fit(fonts, label, w);
+    f.draw(
+        target,
+        label,
+        Point::new(x + 12 + w / 2 + 12, y),
+        Align::Center,
+        VAlign::CapMiddle,
+        fg,
+    )?;
+    Ok(())
+}
+
+/// Slim marks on the left edge beside BOOT and IO48, on the ride pages
+/// while riding: they show where the buttons are and cover nothing.
+pub fn side_marks<D>(target: &mut D) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    for (y, h) in [(BOOT_Y, 52), (IO48_Y, 96)] {
+        fill(
+            target,
+            Rectangle::new(Point::new(0, y - h / 2), Size::new(8, h as u32)),
+            Gray4::BLACK,
+        )?;
+    }
+    Ok(())
+}
+
 /// A button on the touch screen: its label and, under it, the physical
 /// key that does the same, so both ways are learned together. `primary`
 /// is the black one.
