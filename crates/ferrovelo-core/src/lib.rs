@@ -5,6 +5,7 @@
 
 #![no_std]
 
+pub mod epd;
 pub mod framebuffer;
 pub mod geo;
 pub mod ui;

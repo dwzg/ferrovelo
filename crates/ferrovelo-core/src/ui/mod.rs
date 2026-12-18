@@ -2,6 +2,7 @@
 
 pub mod ride;
 pub mod segment;
+pub mod test_pattern;
 
 /// A fixed-capacity string for formatting values without an allocator.
 pub struct StrBuf<const N: usize> {

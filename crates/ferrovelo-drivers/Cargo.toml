@@ -1,0 +1,14 @@
+[package]
+name = "ferrovelo-drivers"
+description = "Portable embedded-hal drivers for the chips on the LILYGO T5 E-Paper S3 Pro"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+embedded-hal.workspace = true
+
+[dev-dependencies]
+embedded-hal-mock.workspace = true

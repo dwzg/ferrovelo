@@ -3,7 +3,13 @@
 # needs the `esp` (Xtensa) toolchain and `build-std`.
 [workspace]
 resolver = "3"
-members = ["crates/ferrovelo-core", "crates/ferrovelo-map", "sim", "tools/mapgen"]
+members = [
+  "crates/ferrovelo-core",
+  "crates/ferrovelo-drivers",
+  "crates/ferrovelo-map",
+  "sim",
+  "tools/mapgen",
+]
 exclude = ["firmware"]
 
 [workspace.package]
@@ -16,6 +22,8 @@ rust-version = "1.95"
 [workspace.dependencies]
 ferrovelo-core = { path = "crates/ferrovelo-core" }
 ferrovelo-map = { path = "crates/ferrovelo-map" }
+embedded-hal = "1.0.0"
+embedded-hal-mock = { version = "0.11.1", default-features = false, features = ["eh1"] }
 embedded-graphics = "0.8.2"
 libm = "0.2"
 anyhow = "1"

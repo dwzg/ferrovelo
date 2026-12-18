@@ -12,6 +12,7 @@ use clap::Parser;
 use embedded_graphics::prelude::*;
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
+use ferrovelo_core::ui::test_pattern;
 
 #[derive(Parser)]
 #[command(about = "Render Ferrovelo screens to PNG")]
@@ -22,14 +23,23 @@ struct Args {
     /// Render in landscape instead of portrait.
     #[arg(long)]
     landscape: bool,
+    /// Which screen to render.
+    #[arg(long, value_enum, default_value_t = Screen::Ride)]
+    screen: Screen,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Screen {
+    Ride,
+    /// Panel bring-up pattern, always in native landscape orientation.
+    TestPattern,
 }
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let rotation = if args.landscape {
-        Rotation::Landscape
-    } else {
-        Rotation::Portrait
+    let rotation = match (args.screen, args.landscape) {
+        (Screen::TestPattern, _) | (_, true) => Rotation::Landscape,
+        _ => Rotation::Portrait,
     };
 
     let mut buf = vec![0u8; BUFFER_LEN];
@@ -43,7 +53,11 @@ fn main() -> anyhow::Result<()> {
         battery_pct: 83,
         gps: GpsFix::Fix3d,
     };
-    ride::draw(&mut fb, &data).expect("framebuffer drawing is infallible");
+    match args.screen {
+        Screen::Ride => ride::draw(&mut fb, &data),
+        Screen::TestPattern => test_pattern::draw(&mut fb),
+    }
+    .expect("framebuffer drawing is infallible");
 
     write_png(&fb, &args.output)?;
     println!("wrote {}", args.output.display());

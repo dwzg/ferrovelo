@@ -7,42 +7,49 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
+use core::cell::RefCell;
+
 use alloc::vec;
-use bt_hci::controller::ExternalController;
 use embassy_executor::Spawner;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Timer};
+use embedded_hal_bus::i2c::RefCellDevice;
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
+use esp_hal::dma_tx_buffer;
+use esp_hal::gpio::{Level, Output, OutputConfig};
+use esp_hal::i2c::master::{Config as I2cConfig, I2c};
+use esp_hal::lcd_cam::{LcdCam, lcd::i8080::I8080};
+use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
-use esp_radio::ble::controller::BleConnector;
+use ferrovelo_core::epd::{UpdateMode, UpdatePlan, Waveform};
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
-use log::info;
-use trouble_host::prelude::*;
+use ferrovelo_core::ui::test_pattern;
+use ferrovelo_drivers::pca9535::Pca9535;
+use ferrovelo_drivers::tps65185::Tps65185;
+use ferrovelo_firmware::board::{expander, i2c_addr};
+use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
+use log::{error, info};
 
 extern crate alloc;
-
-const CONNECTIONS_MAX: usize = 1;
-const L2CAP_CHANNELS_MAX: usize = 1;
 
 // This creates a default app-descriptor required by the esp-idf bootloader.
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
 esp_bootloader_esp_idf::esp_app_desc!();
+
+/// Partial updates between full (flashing) refreshes, to clear ghosting.
+const PARTIALS_PER_FULL: u32 = 20;
 
 #[allow(
     clippy::large_stack_frames,
     reason = "it's not unusual to allocate larger buffers etc. in main"
 )]
 #[esp_rtos::main]
-async fn main(spawner: Spawner) -> ! {
+async fn main(_spawner: Spawner) -> ! {
     esp_println::logger::init_logger_from_env();
 
     let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
-    let peripherals = esp_hal::init(config);
-
-    // GPIO27..=37 are used by the module's flash and octal PSRAM and must not be touched.
-    // GPIO0, 3, 45 and 46 are strapping pins.
-    // TODO: board pin map (display bus, I2C, GPS UART, SD) in a `board` module.
+    let p = esp_hal::init(config);
 
     // Internal RAM first (fast, DMA-capable), then the 8 MB PSRAM for large buffers.
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 73744);
@@ -51,38 +58,103 @@ async fn main(spawner: Spawner) -> ! {
         mode: esp_hal::psram::PsramMode::OctalSpi,
         ..Default::default()
     };
-    esp_alloc::psram_allocator!(peripherals.PSRAM, esp_hal::psram, psram_config);
+    esp_alloc::psram_allocator!(p.PSRAM, esp_hal::psram, psram_config);
 
-    let timg0 = TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+    let timg0 = TimerGroup::new(p.TIMG0);
+    esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
     info!("ferrovelo {} starting", env!("CARGO_PKG_VERSION"));
     info!("heap: {}", esp_alloc::HEAP.stats());
 
-    // Too big for internal RAM, so this lands in PSRAM.
-    let mut frame = vec![0u8; BUFFER_LEN];
-    let mut fb = Framebuffer::new(&mut frame, Rotation::Portrait);
+    // Shared I2C bus: expander, PMIC, touch, RTC, fuel gauge, charger.
+    let i2c = I2c::new(
+        p.I2C0,
+        I2cConfig::default().with_frequency(Rate::from_khz(400)),
+    )
+    .unwrap()
+    .with_sda(p.GPIO39)
+    .with_scl(p.GPIO40);
+    let i2c = RefCell::new(i2c);
 
-    // BLE stack, not used yet; sensors and phone link come later.
-    let transport = BleConnector::new(peripherals.BT, Default::default()).unwrap();
-    let ble_controller = ExternalController::<_, 1>::new(transport);
-    let mut resources: HostResources<_, DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX> =
-        HostResources::new();
-    let _stack = trouble_host::new(ble_controller, &mut resources).build();
-    let _ = spawner;
+    let mut pca = Pca9535::new(RefCellDevice::new(&i2c), i2c_addr::PCA9535);
+    pca.init(expander::OUTPUTS, expander::INPUTS).unwrap();
 
-    // Until the panel driver exists, render the ride screen as a benchmark.
+    let lcd_cam = LcdCam::new(p.LCD_CAM);
+    let bus = I8080::new(lcd_cam.lcd, p.DMA_CH0, bus_config())
+        .unwrap()
+        .with_wrx(p.GPIO4)
+        .with_dc(p.GPIO41)
+        .with_data0(p.GPIO5)
+        .with_data1(p.GPIO6)
+        .with_data2(p.GPIO7)
+        .with_data3(p.GPIO15)
+        .with_data4(p.GPIO16)
+        .with_data5(p.GPIO17)
+        .with_data6(p.GPIO18)
+        .with_data7(p.GPIO8);
+    let pins = ControlPins {
+        le: Output::new(p.GPIO42, Level::Low, OutputConfig::default()),
+        ckv: Output::new(p.GPIO48, Level::Low, OutputConfig::default()),
+        stv: Output::new(p.GPIO45, Level::High, OutputConfig::default()),
+    };
+    let bufs = [dma_tx_buffer!(240).unwrap(), dma_tx_buffer!(240).unwrap()];
+    let mut panel = Panel::new(
+        bus,
+        bufs,
+        pins,
+        pca,
+        Tps65185::new(RefCellDevice::new(&i2c)),
+    );
+
+    match panel.temperature() {
+        Ok(t) => info!("panel temperature {t} °C"),
+        Err(e) => error!("PMIC not responding: {e:?}"),
+    }
+
+    // `shown` mirrors what is on the panel; `next` is drawn into. Both in PSRAM.
+    let mut shown = vec![0xffu8; BUFFER_LEN];
+    let mut next = vec![0xffu8; BUFFER_LEN];
+    let waveform = Waveform::DEFAULT;
+
+    // Bring-up: test pattern first, so a photo of the panel tells us what to tune.
+    test_pattern::draw(&mut Framebuffer::new(&mut next, Rotation::Landscape)).unwrap();
+    show(&mut panel, &mut shown, &next, UpdateMode::Full, waveform);
+    Timer::after(Duration::from_secs(15)).await;
+
     let mut data = RideData {
         battery_pct: 100,
         gps: GpsFix::None,
         ..Default::default()
     };
+    let mut partials = 0;
     loop {
-        let start = Instant::now();
-        ride::draw(&mut fb, &data).unwrap();
+        let start = esp_hal::time::Instant::now();
+        ride::draw(&mut Framebuffer::new(&mut next, Rotation::Portrait), &data).unwrap();
         info!("ride screen rendered in {} ms", start.elapsed().as_millis());
 
+        let mode = if partials == 0 {
+            UpdateMode::Full
+        } else {
+            UpdateMode::Partial
+        };
+        show(&mut panel, &mut shown, &next, mode, waveform);
+        partials = (partials + 1) % PARTIALS_PER_FULL;
+
         data.speed_dkmh = (data.speed_dkmh + 13) % 600;
-        data.moving_time_s += 1;
-        Timer::after(Duration::from_secs(1)).await;
+        data.moving_time_s += 5;
+        data.distance_m += 37;
+        Timer::after(Duration::from_secs(5)).await;
+    }
+}
+
+fn show<I2C: embedded_hal::i2c::I2c>(
+    panel: &mut Panel<'_, I2C>,
+    shown: &mut [u8],
+    next: &[u8],
+    mode: UpdateMode,
+    waveform: Waveform,
+) {
+    match panel.update(shown, next, &UpdatePlan::new(mode, waveform)) {
+        Ok(()) => shown.copy_from_slice(next),
+        Err(e) => error!("display update failed: {e:?}"),
     }
 }

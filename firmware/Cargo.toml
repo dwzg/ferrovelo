@@ -16,7 +16,6 @@ esp-hal = { version = "~1.2.2", features = ["esp32s3", "log-04", "unstable"] }
 esp-rtos = { version = "0.4.0", features = [
   "embassy",
   "esp-alloc",
-  "esp-radio",
   "esp32s3",
   "log-04",
 ] }
@@ -24,30 +23,29 @@ esp-rtos = { version = "0.4.0", features = [
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32s3", "log-04"] }
 log                    = "0.4.27"
 
-bt-hci = "0.9.0"
 embassy-executor = { version = "0.10.0", features = ["log"] }
 embassy-time = { version = "0.5.0", features = ["log"] }
-embedded-io = "0.7.1"
-embedded-io-async = "0.7.0"
 esp-alloc = { version = "0.11.0", features = ["esp32s3"] }
 esp-backtrace = { version = "0.20.0", features = [
   "esp32s3",
   "panic-handler",
   "println",
 ] }
-esp-println = { version = "0.18.0", features = ["esp32s3", "log-04"] }
-esp-radio = { version = "1.0.0-beta.1", features = [
-  "ble",
-  "esp-alloc",
+# USB-Serial-JTAG only: UART0 (GPIO43/44) is wired to the GPS module.
+esp-println = { version = "0.18.0", default-features = false, features = [
+  "colors",
+  "critical-section",
   "esp32s3",
+  "jtag-serial",
   "log-04",
-  "unstable",
 ] }
-trouble-host = { version = "0.7.0", features = ["gatt"] }
 
 critical-section = "1.2.0"
 embedded-graphics = "0.8.2"
+embedded-hal = "1.0.0"
+embedded-hal-bus = "0.3.0"
 ferrovelo-core = { path = "../crates/ferrovelo-core" }
+ferrovelo-drivers = { path = "../crates/ferrovelo-drivers" }
 static_cell      = "2.1.1"
 
 

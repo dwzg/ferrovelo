@@ -5,7 +5,8 @@ for the [LILYGO T5 E-Paper S3 Pro](https://wiki.lilygo.cc/get_started/en/E-Paper
 
 *ferrum* (iron, and therefore rust) + *vélo*.
 
-> **Status:** early bring-up. Nothing rides yet.
+> **Status:** early bring-up. The display driver is written but not yet verified
+> on hardware; see [docs/bring-up.md](docs/bring-up.md). Nothing rides yet.
 
 ## Goals
 
@@ -29,7 +30,8 @@ for the [LILYGO T5 E-Paper S3 Pro](https://wiki.lilygo.cc/get_started/en/E-Paper
 | Charger / fuel gauge | BQ25896 / BQ27220, 1500 mAh battery |
 | RTC | PCF8563 |
 | Storage | microSD |
-| Radio | Wi-Fi, BLE 5, SX1262 LoRa (unused) |
+| Radio | Wi-Fi, BLE 5, SX1262 LoRa (planned for group rides) |
+| Front light | PT4103 LED driver, PWM on GPIO11 |
 
 The display driver is written from the datasheets rather than ported from
 `epdiy`, so the whole project stays MIT licensed.
@@ -39,6 +41,7 @@ The display driver is written from the datasheets rather than ported from
 | Path | What |
 |---|---|
 | `crates/ferrovelo-core` | `no_std` core: framebuffer, geo math, UI screens |
+| `crates/ferrovelo-drivers` | `embedded-hal` drivers for the board's chips (PCA9535, TPS65185, …) |
 | `crates/ferrovelo-map` | The `.fvm` offline map format: `no_std` reader, `std` writer |
 | `sim` | Desktop simulator: renders screens through the real framebuffer to PNG |
 | `tools/mapgen` | Converts OpenStreetMap extracts into `.fvm` files |
@@ -75,6 +78,8 @@ cargo run --release                   # builds, flashes and opens the monitor
 4. **Maps:** `mapgen` for Europe, on-device renderer with rotation.
 5. **Navigation:** GPX routes, map matching, off-route detection, turn cues.
 6. **Recording and sensors:** FIT files, BLE sensors, power management.
+7. **Group rides:** riders' positions over LoRa (SX1262) in GPS-timed slots,
+   encrypted with a group key; riders shown on the map, regroup and SOS messages.
 
 ## License
 
