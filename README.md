@@ -5,8 +5,10 @@ for the [LILYGO T5 E-Paper S3 Pro](https://wiki.lilygo.cc/get_started/en/E-Paper
 
 *ferrum* (iron, and therefore rust) + *vélo*.
 
-> **Status:** early bring-up. The display driver is written but not yet verified
-> on hardware; see [docs/bring-up.md](docs/bring-up.md). Nothing rides yet.
+> **Status:** early bring-up. Firmware boots on the board: panel PMIC,
+> temperature, GNSS (L76K) and SD card work; image quality of the display
+> driver is still being checked, see [docs/bring-up.md](docs/bring-up.md).
+> Nothing rides yet.
 
 ## Goals
 

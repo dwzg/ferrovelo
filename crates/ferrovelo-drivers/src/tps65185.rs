@@ -13,6 +13,7 @@ mod reg {
     pub const VCOM1: u8 = 0x03;
     pub const VCOM2: u8 = 0x04;
     pub const INT1: u8 = 0x07;
+    pub const INT2: u8 = 0x08;
     pub const TMST1: u8 = 0x0d;
     pub const PG: u8 = 0x0f;
     pub const REVID: u8 = 0x10;
@@ -39,7 +40,7 @@ pub mod pg {
 }
 
 const TMST1_READ_THERM: u8 = 1 << 7;
-const TMST1_CONV_END: u8 = 1 << 5;
+const INT2_EOC: u8 = 1 << 0;
 /// Largest VCOM magnitude: 9 bits × 10 mV.
 pub const VCOM_MAX_MV: u16 = 5110;
 
@@ -126,10 +127,15 @@ impl<I2C: I2c> Tps65185<I2C> {
     /// Measures the panel temperature in °C with the thermistor ADC.
     /// Waveforms depend on temperature, so this runs before each update batch.
     pub fn temperature(&mut self) -> Result<i8, Error<I2C::Error>> {
+        // CONV_END also reads 1 before a conversion has started, so it cannot
+        // tell a fresh result from a stale one. EOC in INT2 is set once per
+        // finished conversion and cleared by reading INT2: clear it, start
+        // a conversion, wait for it.
+        self.read(reg::INT2)?;
         self.write(reg::TMST1, TMST1_READ_THERM)?;
-        // A conversion takes well under a millisecond; I2C transactions pace the polling.
+        // A conversion takes ~19 µs; each I2C transaction takes longer than that.
         for _ in 0..100 {
-            if self.read(reg::TMST1)? & TMST1_CONV_END != 0 {
+            if self.read(reg::INT2)? & INT2_EOC != 0 {
                 return Ok(self.read(reg::TMST_VALUE)? as i8);
             }
         }
@@ -194,9 +200,10 @@ mod tests {
     fn revision_and_temperature() {
         let mut i2c = Mock::new(&[
             T::write_read(A, vec![0x10], vec![0x66]),
+            T::write_read(A, vec![0x08], vec![0x01]),
             T::write(A, vec![0x0d, 0x80]),
-            T::write_read(A, vec![0x0d], vec![0x00]),
-            T::write_read(A, vec![0x0d], vec![0x20]),
+            T::write_read(A, vec![0x08], vec![0x00]),
+            T::write_read(A, vec![0x08], vec![0x01]),
             T::write_read(A, vec![0x00], vec![0xfb]),
         ]);
         let mut tps = Tps65185::new(i2c.clone());

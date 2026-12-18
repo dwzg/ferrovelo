@@ -22,12 +22,14 @@ use esp_hal::delay::Delay;
 use esp_hal::dma_tx_buffer;
 use esp_hal::gpio::{Level, Output, OutputConfig};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c};
+use esp_hal::interrupt::Priority;
 use esp_hal::lcd_cam::{LcdCam, lcd::i8080::I8080};
 use esp_hal::spi::Mode as SpiMode;
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
-use esp_hal::uart::Uart;
+use esp_rtos::embassy::InterruptExecutor;
+use ferrovelo_core::epd::PairLut;
 use ferrovelo_core::epd::{UpdateMode, UpdatePlan, Waveform};
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::gnss::FixKind;
@@ -44,6 +46,7 @@ use ferrovelo_nav::{Route, Tracker, gpx};
 use ferrovelo_render::Renderer;
 use ferrovelo_render::viewport::{Viewport, World};
 use log::{error, info, warn};
+use static_cell::StaticCell;
 
 extern crate alloc;
 
@@ -67,7 +70,7 @@ const ZONE: Zone = Zone::CET;
     reason = "it's not unusual to allocate larger buffers etc. in main"
 )]
 #[esp_rtos::main]
-async fn main(spawner: Spawner) -> ! {
+async fn main(_spawner: Spawner) -> ! {
     esp_println::logger::init_logger_from_env();
 
     let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
@@ -84,6 +87,9 @@ async fn main(spawner: Spawner) -> ! {
 
     let timg0 = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
+    // Bring-up aid: after a reset the host needs a moment to reattach to the
+    // USB serial port; without this the first log lines are lost.
+    Timer::after(Duration::from_millis(1500)).await;
     info!("ferrovelo {} starting", env!("CARGO_PKG_VERSION"));
     info!("heap: {}", esp_alloc::HEAP.stats());
 
@@ -119,22 +125,36 @@ async fn main(spawner: Spawner) -> ! {
         stv: Output::new(p.GPIO45, Level::High, OutputConfig::default()),
     };
     let bufs = [dma_tx_buffer!(240).unwrap(), dma_tx_buffer!(240).unwrap()];
+    // 64 KiB in internal RAM: the row encoder reads it ~260 000 times per frame.
+    static mut PAIR_LUT: PairLut = PairLut::new();
+    // SAFETY: the only reference to PAIR_LUT, taken once at start-up.
+    let pair_lut = unsafe { &mut *core::ptr::addr_of_mut!(PAIR_LUT) };
     let mut panel = Panel::new(
         bus,
         bufs,
         pins,
         pca,
         Tps65185::new(RefCellDevice::new(&i2c)),
+        pair_lut,
     );
 
     // GNSS: power its rail, then listen on UART0.
     panel.expander().set(expander::GNSS_LORA_EN, true).unwrap();
-    let uart = Uart::new(p.UART0, gnss::uart_config(38_400))
-        .unwrap()
-        .with_rx(p.GPIO44)
-        .with_tx(p.GPIO43)
-        .into_async();
-    spawner.spawn(gnss::run(uart).unwrap());
+    // The GNSS reader runs in an interrupt-mode executor so it preempts the
+    // display update, which busy-waits for over a second; at 9600 baud the
+    // UART FIFO would otherwise overflow after ~130 ms.
+    static GNSS_EXECUTOR: StaticCell<InterruptExecutor<1>> = StaticCell::new();
+    let gnss_spawner = GNSS_EXECUTOR
+        .init(InterruptExecutor::new(p.FROM_CPU_INTR1))
+        .start(Priority::Priority2);
+    gnss_spawner.spawn(
+        gnss::run(gnss::Pins {
+            uart: p.UART0,
+            rx: p.GPIO44,
+            tx: p.GPIO43,
+        })
+        .unwrap(),
+    );
     let mut fixes = gnss::FIX.receiver().unwrap();
 
     // SD card on the SPI bus it shares with LoRa; LoRa's CS stays high.
@@ -154,9 +174,15 @@ async fn main(spawner: Spawner) -> ! {
         ExclusiveDevice::new(spi, sd_cs, Delay::new()).unwrap(),
         Delay::new(),
     );
-    let mut maps = match card.num_bytes() {
-        Ok(bytes) => {
-            info!("SD card: {} MB", bytes / 1_000_000);
+    // Probe with the card type rather than the size: reading the size parses
+    // the CSD register, and some cards carry a wrong checksum in it, which
+    // embedded-sdmmc rejects. The filesystem only needs the partition table.
+    let mut maps = match card.get_card_type() {
+        Some(kind) => {
+            match card.num_bytes() {
+                Ok(bytes) => info!("SD card: {kind:?}, {} MB", bytes / 1_000_000),
+                Err(e) => info!("SD card: {kind:?}, size unknown ({e:?})"),
+            }
             // Identification needs ≤ 400 kHz; data transfer can go much faster.
             card.spi(|dev| {
                 dev.bus_mut()
@@ -164,11 +190,11 @@ async fn main(spawner: Spawner) -> ! {
             })
             .unwrap();
             MapStore::open(card)
-                .inspect_err(|e| warn!("no maps on SD card: {e:?}"))
+                .inspect_err(|e| warn!("SD card not readable: {e:?}"))
                 .ok()
         }
-        Err(e) => {
-            warn!("no SD card: {e:?}");
+        None => {
+            warn!("no SD card");
             None
         }
     };

@@ -22,7 +22,9 @@ use esp_hal::dma::{DmaError, DmaTxBuf};
 use esp_hal::gpio::Output;
 use esp_hal::lcd_cam::lcd::i8080::{Command, Config as BusConfig, I8080};
 use esp_hal::time::{Duration, Instant, Rate};
-use ferrovelo_core::epd::{BUS_ROW_BYTES, FB_ROW_BYTES, FrameLut, ROWS, UpdatePlan, encode_row};
+use ferrovelo_core::epd::{
+    BUS_ROW_BYTES, FB_ROW_BYTES, FrameLut, PairLut, ROWS, UpdatePlan, encode_row_pairs,
+};
 use ferrovelo_core::framebuffer::BUFFER_LEN;
 use ferrovelo_drivers::pca9535::Pca9535;
 use ferrovelo_drivers::tps65185::{self, Tps65185, enable};
@@ -90,6 +92,9 @@ pub struct Panel<'d, I2C> {
     vcom_mv: u16,
     gate_lead: u32,
     powered: bool,
+    /// Two-pixel action table for the current frame, and the LUT it was built from.
+    pairs: &'d mut PairLut,
+    pairs_for: Option<FrameLut>,
 }
 
 impl<'d, I2C: I2c> Panel<'d, I2C> {
@@ -101,6 +106,7 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
         mut pins: ControlPins<'d>,
         pca: Pca9535<I2C>,
         pmic: Tps65185<I2C>,
+        pairs: &'d mut PairLut,
     ) -> Self {
         pins.le.set_low();
         pins.ckv.set_low();
@@ -116,6 +122,8 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
             vcom_mv: DEFAULT_VCOM_MV,
             gate_lead: DEFAULT_GATE_LEAD_CLOCKS,
             powered: false,
+            pairs,
+            pairs_for: None,
         }
     }
 
@@ -231,7 +239,11 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
         let driven: Result<(), Error<I2C::Error>> = (0..plan.frame_count()).try_for_each(|frame| {
             let lut = plan.lut(frame);
             let frame_start = Instant::now();
-            self.drive_frame(old, new, &lut, row_time)?;
+            if self.pairs_for != Some(lut) {
+                self.pairs.fill(&lut);
+                self.pairs_for = Some(lut);
+            }
+            self.drive_frame(old, new, row_time)?;
             while frame_start.elapsed() < MIN_FRAME_TIME {}
             Ok(())
         });
@@ -252,7 +264,6 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
         &mut self,
         old: &[u8],
         new: &[u8],
-        lut: &FrameLut,
         row_time: Duration,
     ) -> Result<(), Error<I2C::Error>> {
         let mut scratch = [0u8; BUS_ROW_BYTES];
@@ -263,7 +274,7 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
         self.start_gate_scan();
 
         // Shift in row 0 before the first latch.
-        encode_row(row(old, 0), row(new, 0), lut, &mut scratch);
+        encode_row_pairs(row(old, 0), row(new, 0), self.pairs, &mut scratch);
         let cmd = load(&mut free, &scratch);
         let (bus_back, buf_back) = finish(bus.send(Command::One(cmd), 0, free))?;
         bus = bus_back;
@@ -271,7 +282,7 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
 
         // Encode row 1 ahead of time; afterwards each iteration prepares the next.
         let mut next_cmd = if ROWS > 1 {
-            encode_row(row(old, 1), row(new, 1), lut, &mut scratch);
+            encode_row_pairs(row(old, 1), row(new, 1), self.pairs, &mut scratch);
             load(&mut spare, &scratch)
         } else {
             0
@@ -297,7 +308,7 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
                 .send(Command::One(next_cmd), 0, spare)
                 .map_err(|(e, _, _)| Error::Dma(e))?;
             if r + 2 < ROWS {
-                encode_row(row(old, r + 2), row(new, r + 2), lut, &mut scratch);
+                encode_row_pairs(row(old, r + 2), row(new, r + 2), self.pairs, &mut scratch);
                 next_cmd = load(&mut free, &scratch);
             }
             while row_start.elapsed() < row_time {}

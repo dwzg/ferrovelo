@@ -8,6 +8,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::watch::Watch;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::Async;
+use esp_hal::peripherals::{GPIO43, GPIO44, UART0};
 use esp_hal::uart::{Config, Uart};
 use ferrovelo_core::gnss::{Fix, LineBuffer, Sentence, verify};
 use log::{info, warn};
@@ -67,8 +68,23 @@ async fn valid_sentences(uart: &mut Uart<'static, Async>, window: Duration) -> u
     valid
 }
 
+/// The UART pins: GPIO44 is the module's TX (our RX), GPIO43 our TX.
+pub struct Pins {
+    pub uart: UART0<'static>,
+    pub rx: GPIO44<'static>,
+    pub tx: GPIO43<'static>,
+}
+
+/// Reads the module forever, publishing fixes to [`FIX`]. Takes the raw
+/// peripherals so it can be spawned on an interrupt executor (an async
+/// `Uart` is not `Send`).
 #[embassy_executor::task]
-pub async fn run(mut uart: Uart<'static, Async>) {
+pub async fn run(pins: Pins) {
+    let mut uart = Uart::new(pins.uart, uart_config(38_400))
+        .expect("valid UART config")
+        .with_rx(pins.rx)
+        .with_tx(pins.tx)
+        .into_async();
     let (baud, module) = loop {
         match detect(&mut uart).await {
             Some(found) => break found,

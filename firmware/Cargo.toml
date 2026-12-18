@@ -65,3 +65,13 @@ codegen-units = 1     # LLVM can perform better optimizations using a single thr
 debug         = 2     # prefer slower builds but better debugging experience
 lto           = 'fat'
 opt-level     = 's'
+
+# Hot paths (panel row encoding, map rendering) are worth the extra flash.
+[profile.release.package.ferrovelo-core]
+opt-level = 3
+
+[profile.release.package.ferrovelo-render]
+opt-level = 3
+
+[profile.release.package.ferrovelo-map]
+opt-level = 3
