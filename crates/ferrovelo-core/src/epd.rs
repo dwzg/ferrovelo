@@ -427,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_update_darkens_by_difference_and_lightens_scaled() {
+    fn partial_update_darkens_by_difference_and_lightens_by_table() {
         let plan = UpdatePlan::new(UpdateMode::Partial, W);
         let total = |idx: usize, action| {
             (0..plan.frame_count())
@@ -445,8 +445,8 @@ mod tests {
         );
         // Black (12 pulses) to level 11 (4 pulses): one pulse.
         assert_eq!(total(0x0b, Action::Lighten), 1, "black → level 11");
-        // Level 14 (1 pulse) to white: two pulses, lightening is weak there.
-        assert_eq!(total(0xef, Action::Lighten), 2, "level 14 → white");
+        // Level 14 (1 pulse) to white: three pulses, lightening is weak there.
+        assert_eq!(total(0xef, Action::Lighten), 3, "level 14 → white");
         // Dark to darkish (both saturated): nothing to do.
         assert_eq!(total(0x01, Action::Lighten), 0, "black → level 1");
         assert_eq!(
