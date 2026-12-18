@@ -81,7 +81,10 @@ impl Waveform {
         // lighten pulse gives the tone of 4 darken pulses, two of 3, three
         // of 2, four of 1.5, five of 1, six almost white, seven white. The
         // first pulse does the most; near white each does half as much.
-        lighten_from_black: [14, 10, 6, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        // Checked against full updates: white takes 8 (7 left it light
+        // gray; more cannot hurt there), and 6 pulses' tone (level 9,
+        // nearly black) is best left black (one pulse made it dark gray).
+        lighten_from_black: [16, 10, 6, 4, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     };
 
     /// For measuring the panel: gray level `l` gets 15 − l pulses, so a full
@@ -433,7 +436,7 @@ mod tests {
         };
         let pulses = |l: usize| W.pulses[l] as usize;
         assert_eq!(total(0xf0, Action::Darken), pulses(0), "white → black");
-        assert_eq!(total(0x0f, Action::Lighten), 7, "black → white: 7 pulses");
+        assert_eq!(total(0x0f, Action::Lighten), 8, "black → white: 8 pulses");
         assert_eq!(total(0x0f, Action::Darken), 0);
         assert_eq!(
             total(0xa2, Action::Darken),
@@ -470,7 +473,7 @@ mod tests {
         new[3] = 0xf0; // one pixel white → black
         assert_eq!(plan.fitted(&old, &new).frame_count(), W.pulses[0] as usize);
         let back = plan.fitted(&new, &old);
-        assert_eq!(back.frame_count(), 7, "black → white");
+        assert_eq!(back.frame_count(), 8, "black → white");
         // The worst case covers any pair.
         assert!(plan.frame_count() >= back.frame_count());
         // Other modes are unaffected.
