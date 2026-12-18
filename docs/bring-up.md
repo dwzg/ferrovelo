@@ -102,3 +102,24 @@ espflash write-bin --chip esp32s3 0x0 backup.bin            # to restore it
 
 Firmware that uses USB for its own purposes (mass storage, for example)
 cannot be reset into the bootloader over USB: hold BOOT, tap RST, release BOOT.
+
+## LoRa (SX1262)
+
+Checked with `LORA_PROBE` in `firmware/src/bin/main.rs`, which resets the
+chip, reads a register, configures LoRa and sends one 14-byte packet at
+0 dBm on 869.525 MHz, then listens for 2 s:
+
+- **The module's reference is a TCXO powered from DIO3 at 1.8 V.** Without
+  `SetDIO3AsTcxoCtrl` calibration reports `XOSC_START` (device error 0x0020);
+  with 1.8 V it calibrates cleanly. Higher voltages were not tried: they
+  could harm a 1.8 V part.
+- **SPI at 8 MHz, not 16.** The chip allows 16 MHz, but on the bus it shares
+  with the SD card the first data byte of a reply sometimes reads 0xff at
+  16 MHz (an IRQ status of 0xff00, for one). At 8 MHz no reply was wrong.
+  The SD card keeps 20 MHz: each device on the bus has its own clock
+  (`firmware/src/spi.rs`).
+- Transmission: TX done 170 ms after the start for a computed time on air of
+  164 ms (SF9, 125 kHz, 4/5, 14 bytes). Reception: RX timeout after 2 s with
+  nothing on the air, as it should.
+
+Normal boots reset the chip and put it to sleep.

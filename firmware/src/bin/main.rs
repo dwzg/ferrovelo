@@ -14,7 +14,6 @@ use alloc::vec::Vec;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
 use embedded_hal_bus::i2c::RefCellDevice;
-use embedded_hal_bus::spi::ExclusiveDevice;
 use embedded_sdmmc::SdCard;
 use embedded_sdmmc::sdcard::spi::AcquireOpts;
 use esp_backtrace as _;
@@ -46,10 +45,10 @@ use ferrovelo_drivers::pca9535::Pca9535;
 use ferrovelo_drivers::tps65185::Tps65185;
 use ferrovelo_firmware::board::{expander, i2c_addr};
 use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
-use ferrovelo_firmware::power;
 use ferrovelo_firmware::ride::RideFiles;
 use ferrovelo_firmware::storage::{self, MapStore};
 use ferrovelo_firmware::{gnss, sensors};
+use ferrovelo_firmware::{lora, power, spi};
 use ferrovelo_nav::{Route, Tracker, gpx};
 use ferrovelo_render::Renderer;
 use ferrovelo_render::viewport::{Viewport, World};
@@ -86,6 +85,8 @@ const REDRAW_SECS: u32 = 5;
 const ZONE: Zone = Zone::CET;
 /// Standing still, the map stays put until the position moves this far (m).
 const ANCHOR_M: f32 = 10.0;
+/// Bring-up: check the LoRa chip and send one test packet at boot.
+const LORA_PROBE: bool = false;
 /// Without movement for this long on the battery, the board sleeps (s).
 const AUTO_SLEEP_SECS: u32 = 30 * 60;
 /// The paired sensors, in the card's root directory.
@@ -201,8 +202,8 @@ async fn main(spawner: Spawner) -> ! {
     }
     let mut fixes = gnss::FIX.receiver().unwrap();
 
-    // SD card on the SPI bus it shares with LoRa; LoRa's CS stays high.
-    let _lora_cs = Output::new(p.GPIO46, Level::High, OutputConfig::default());
+    // SD card and LoRa share one SPI bus; each has its own chip select.
+    let lora_cs = Output::new(p.GPIO46, Level::High, OutputConfig::default());
     let spi = Spi::new(
         p.SPI2,
         SpiConfig::default()
@@ -213,10 +214,16 @@ async fn main(spawner: Spawner) -> ! {
     .with_sck(p.GPIO14)
     .with_mosi(p.GPIO13)
     .with_miso(p.GPIO21);
+    let spi_bus: spi::Bus = RefCell::new(spi);
     let sd_cs = Output::new(p.GPIO12, Level::High, OutputConfig::default());
+    let sd_config = SpiConfig::default().with_mode(SpiMode::_0);
     // Few retries: with no card inserted, the default 50 hold up the boot.
     let card = SdCard::new_with_options(
-        ExclusiveDevice::new(spi, sd_cs, Delay::new()).unwrap(),
+        spi::SharedDevice::new(
+            &spi_bus,
+            sd_cs,
+            sd_config.with_frequency(Rate::from_khz(400)),
+        ),
         Delay::new(),
         AcquireOpts {
             use_crc: true,
@@ -233,11 +240,7 @@ async fn main(spawner: Spawner) -> ! {
                 Err(e) => info!("SD card: {kind:?}, size unknown ({e:?})"),
             }
             // Identification needs ≤ 400 kHz; data transfer can go much faster.
-            card.spi(|dev| {
-                dev.bus_mut()
-                    .apply_config(&SpiConfig::default().with_frequency(Rate::from_mhz(20)))
-            })
-            .unwrap();
+            card.spi(|dev| dev.set_config(sd_config.with_frequency(Rate::from_mhz(20))));
             MapStore::open(card)
                 .inspect_err(|e| warn!("SD card not readable: {e:?}"))
                 .ok()
@@ -245,6 +248,21 @@ async fn main(spawner: Spawner) -> ! {
         None => {
             warn!("no SD card");
             None
+        }
+    };
+
+    // Kept, so its chip select stays driven high.
+    let _lora = {
+        let radio = lora::Radio::new(
+            spi::SharedDevice::new(&spi_bus, lora_cs, lora::spi_config()),
+            Input::new(p.GPIO47, InputConfig::default()),
+            Output::new(p.GPIO1, Level::High, OutputConfig::default()),
+            Delay::new(),
+        );
+        if LORA_PROBE {
+            lora::probe(radio)
+        } else {
+            lora::sleep(radio)
         }
     };
 
