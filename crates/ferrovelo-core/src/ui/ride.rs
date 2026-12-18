@@ -151,8 +151,16 @@ where
 {
     use super::group::Call;
     let (text, fg, bg) = match call {
-        Call::Sos => ("SOS SENT - hold button 3 s to end", Gray4::WHITE, Gray4::BLACK),
-        Call::Wait => ("ASKED TO WAIT - press to take back", Gray4::BLACK, Gray4::new(11)),
+        Call::Sos => (
+            "SOS SENT - hold button 3 s to end",
+            Gray4::WHITE,
+            Gray4::BLACK,
+        ),
+        Call::Wait => (
+            "ASKED TO WAIT - press to take back",
+            Gray4::BLACK,
+            Gray4::new(11),
+        ),
     };
     Rectangle::new(Point::zero(), Size::new(w as u32, STATUS_H as u32))
         .into_styled(PrimitiveStyle::with_fill(bg))
