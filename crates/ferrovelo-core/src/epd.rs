@@ -53,11 +53,12 @@ pub struct Waveform {
     /// one frame period: `ROWS` × this, plus the driver's short gap between
     /// frames. The pulse counts are calibrated for it.
     pub row_period_us: u16,
-    /// Lighten pulses per 100 darken pulses' worth of change in a partial
-    /// update. On this panel a lighten pulse moves a pixel further than a
-    /// darken pulse: lightening by the plain difference overshoots (black
-    /// text lightened to light gray came out white).
-    pub lighten_pct: u8,
+    /// Lightening, which on this panel is not the mirror of darkening: for
+    /// a pixel at the tone of `n` darken pulses from white (index `n`),
+    /// how many lighten pulses from black reach that tone, in half pulses.
+    /// A partial update lightens a pixel by the difference between its old
+    /// and new entries.
+    pub lighten_from_black: [u8; 16],
 }
 
 impl Waveform {
@@ -76,17 +77,19 @@ impl Waveform {
         mono_frames: 10,
         row_time_us: 12,
         row_period_us: 40,
-        // Provisional, from one photo: 8 lighten pulses from black gave white
-        // (12 darken pulses' worth or more). To be measured with the lighten
-        // calibration screen.
-        lighten_pct: 67,
+        // Measured with the lighten calibration screen: from black, one
+        // lighten pulse gives the tone of 4 darken pulses, two of 3, three
+        // of 2, four of 1.5, five of 1, six almost white, seven white. The
+        // first pulse does the most; near white each does half as much.
+        lighten_from_black: [14, 10, 6, 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     };
 
     /// For measuring the panel: gray level `l` gets 15 − l pulses, so a full
     /// update of the test pattern shows 15, 14, … 0 pulses from white.
     pub const CALIBRATION: Waveform = Waveform {
         pulses: [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
-        lighten_pct: 100,
+        // Plain difference: lightening n pulses' worth takes n pulses.
+        lighten_from_black: [30, 28, 26, 24, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0],
         ..Waveform::DEFAULT
     };
 
@@ -107,8 +110,8 @@ impl Default for Waveform {
 pub enum UpdateMode {
     /// Flash to clear ghosting, then draw all levels from white. Slow, clean.
     Full,
-    /// Only changed pixels, by the difference in pulses (lightening scaled
-    /// by [`Waveform::lighten_pct`]). Fast; some ghosting builds up.
+    /// Only changed pixels: darkened by the difference in pulses, lightened
+    /// by [`Waveform::lighten_from_black`]. Fast; some ghosting builds up.
     Partial,
     /// Black and white only (threshold at mid-gray), fewest frames. For map panning.
     Mono,
@@ -166,13 +169,16 @@ impl UpdatePlan {
         if to >= from {
             to - from
         } else {
-            self.lighten_pulses(from - to)
+            self.lighten_pulses(from, to)
         }
     }
 
-    /// Lighten pulses for `darken` pulses' worth of change, rounded up.
-    fn lighten_pulses(&self, darken: usize) -> usize {
-        (darken * self.waveform.lighten_pct as usize).div_ceil(100)
+    /// Lighten pulses from the tone of `from` darken pulses to that of `to`
+    /// (fewer), rounded up.
+    fn lighten_pulses(&self, from: usize, to: usize) -> usize {
+        let table = &self.waveform.lighten_from_black;
+        let at = |d: usize| table[d.min(15)] as usize;
+        at(to).saturating_sub(at(from)).div_ceil(2)
     }
 
     /// Total frames this update takes.
@@ -223,7 +229,7 @@ impl UpdatePlan {
                 if to >= from {
                     pulse(frame, to - from, Action::Darken)
                 } else {
-                    pulse(frame, self.lighten_pulses(from - to), Action::Lighten)
+                    pulse(frame, self.lighten_pulses(from, to), Action::Lighten)
                 }
             }
             UpdateMode::Mono => {
@@ -426,24 +432,20 @@ mod tests {
                 .count()
         };
         let pulses = |l: usize| W.pulses[l] as usize;
-        let scaled = |d: usize| (d * W.lighten_pct as usize).div_ceil(100);
         assert_eq!(total(0xf0, Action::Darken), pulses(0), "white → black");
-        assert_eq!(
-            total(0x0f, Action::Lighten),
-            scaled(pulses(0)),
-            "black → white"
-        );
+        assert_eq!(total(0x0f, Action::Lighten), 7, "black → white: 7 pulses");
         assert_eq!(total(0x0f, Action::Darken), 0);
         assert_eq!(
             total(0xa2, Action::Darken),
             pulses(2) - pulses(10),
             "10 → 2"
         );
-        assert_eq!(
-            total(0x2a, Action::Lighten),
-            scaled(pulses(2) - pulses(10)),
-            "2 → 10"
-        );
+        // Black (12 pulses) to level 11 (4 pulses): one pulse.
+        assert_eq!(total(0x0b, Action::Lighten), 1, "black → level 11");
+        // Level 14 (1 pulse) to white: two pulses, lightening is weak there.
+        assert_eq!(total(0xef, Action::Lighten), 2, "level 14 → white");
+        // Dark to darkish (both saturated): nothing to do.
+        assert_eq!(total(0x01, Action::Lighten), 0, "black → level 1");
         assert_eq!(
             total(0x77, Action::Darken) + total(0x77, Action::Lighten),
             0,
@@ -468,11 +470,7 @@ mod tests {
         new[3] = 0xf0; // one pixel white → black
         assert_eq!(plan.fitted(&old, &new).frame_count(), W.pulses[0] as usize);
         let back = plan.fitted(&new, &old);
-        assert_eq!(
-            back.frame_count(),
-            (W.pulses[0] as usize * W.lighten_pct as usize).div_ceil(100),
-            "black → white"
-        );
+        assert_eq!(back.frame_count(), 7, "black → white");
         // The worst case covers any pair.
         assert!(plan.frame_count() >= back.frame_count());
         // Other modes are unaffected.

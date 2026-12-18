@@ -179,3 +179,44 @@ where
     }
     Ok(())
 }
+
+/// Checks partial lightening with the normal waveform: the top row shows
+/// the 16 levels from a full update; the bottom row is black after the full
+/// update (`lightened == false`) and the same levels after a partial one
+/// (`lightened == true`). The rows should match.
+pub fn draw_lighten_check<D>(target: &mut D, lightened: bool) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    target.clear(Gray4::WHITE)?;
+    let text = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
+    let centred = TextStyleBuilder::new()
+        .alignment(Alignment::Center)
+        .baseline(Baseline::Bottom)
+        .build();
+    Text::with_text_style(
+        "top: full update   bottom: black, then partial update (should match)",
+        Point::new(480, 30),
+        text,
+        centred,
+    )
+    .draw(target)?;
+    for i in 0..16 {
+        let level = 15 - i as u8;
+        let label = fmt_buf!(8, "{}", level);
+        for row in 0..2 {
+            let bar = lighten_bar(row, i);
+            let fill = if row == 1 && !lightened { 0 } else { level };
+            bar.into_styled(PrimitiveStyle::with_fill(Gray4::new(fill)))
+                .draw(target)?;
+            Text::with_text_style(
+                label.as_str(),
+                bar.top_left + Point::new(28, -4),
+                text,
+                centred,
+            )
+            .draw(target)?;
+        }
+    }
+    Ok(())
+}

@@ -76,6 +76,9 @@ const CALIBRATE: bool = false;
 /// Show the lighten calibration (see `test_pattern::draw_lighten_calibration`)
 /// for five minutes at start-up, to photograph.
 const CALIBRATE_LIGHTEN: bool = false;
+/// Show the check of partial lightening with the normal waveform instead
+/// (see `test_pattern::draw_lighten_check`).
+const CHECK_LIGHTEN: bool = false;
 /// Capture the panel control lines during the first update (bring-up).
 const PROBE: bool = false;
 /// Ride the loaded route at 18 km/h instead of reading the GNSS: for
@@ -344,11 +347,19 @@ async fn main(spawner: Spawner) -> ! {
         ferrovelo_firmware::encoder::start_worker(p.CPU_CTRL);
     }
 
-    if CALIBRATE_LIGHTEN {
-        let cal = Waveform::CALIBRATION;
+    if CALIBRATE_LIGHTEN || CHECK_LIGHTEN {
+        let cal = if CHECK_LIGHTEN {
+            waveform
+        } else {
+            Waveform::CALIBRATION
+        };
         for (lightened, mode) in [(false, UpdateMode::Full), (true, UpdateMode::Partial)] {
             let fb = &mut Framebuffer::new(&mut next, Rotation::Landscape);
-            test_pattern::draw_lighten_calibration(fb, lightened).unwrap();
+            if CHECK_LIGHTEN {
+                test_pattern::draw_lighten_check(fb, lightened).unwrap();
+            } else {
+                test_pattern::draw_lighten_calibration(fb, lightened).unwrap();
+            }
             show(&mut panel, &mut shown, &next, mode, cal);
             Timer::after(Duration::from_secs(1)).await;
         }
@@ -741,7 +752,11 @@ fn show<I2C: embedded_hal::i2c::I2c>(
     mode: UpdateMode,
     waveform: Waveform,
 ) {
-    match panel.update(shown, next, &UpdatePlan::new(mode, waveform).fitted(shown, next)) {
+    match panel.update(
+        shown,
+        next,
+        &UpdatePlan::new(mode, waveform).fitted(shown, next),
+    ) {
         Ok(()) => shown.copy_from_slice(next),
         Err(e) => error!("display update failed: {e:?}"),
     }
