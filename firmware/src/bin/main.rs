@@ -33,7 +33,7 @@ use esp_hal::timer::timg::TimerGroup;
 use esp_rtos::embassy::InterruptExecutor;
 use ferrovelo_core::epd::PairLut;
 use ferrovelo_core::epd::{UpdateMode, UpdatePlan, Waveform};
-use ferrovelo_core::flow::{Action, Flow, Screen, Target};
+use ferrovelo_core::flow::{Action, Flow, LIST_ROWS, Screen, Target};
 use ferrovelo_core::fmt_buf;
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::geo::LatLon;
@@ -54,7 +54,8 @@ use ferrovelo_drivers::tps65185::Tps65185;
 use ferrovelo_firmware::board::{expander, i2c_addr};
 use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
 use ferrovelo_firmware::ride::RideFiles;
-use ferrovelo_firmware::storage::{self, MapStore};
+use ferrovelo_firmware::routes;
+use ferrovelo_firmware::storage::{self, MapStore, RouteFile};
 use ferrovelo_firmware::{gnss, sensors, touch};
 use ferrovelo_firmware::{group, lora, power, spi};
 use ferrovelo_nav::{Route, Tracker, gpx};
@@ -419,20 +420,15 @@ async fn main(spawner: Spawner) -> ! {
         gps: GpsFix::None,
         ..Default::default()
     };
-    let (mut tracker, route_name) = match maps.as_ref().and_then(load_route) {
-        Some((t, name)) => (Some(t), name),
-        None => (None, Name::default()),
-    };
-    let route_km = tracker
-        .as_ref()
-        .map_or(0, |t| (t.route().length_m() / 1000.0) as u32);
-    let mut route_world: Vec<World> = tracker.as_ref().map_or(Vec::new(), |t| {
-        t.route()
-            .points
-            .iter()
-            .map(|p| World::from_e7(p.pos.lat_e7, p.pos.lon_e7))
-            .collect()
-    });
+    // The route: the one chosen on the route list before sleeping, else
+    // the newest on the card. The list itself is read when first opened.
+    let mut route_file: Option<RouteFile> = None;
+    let mut route_list: Option<Vec<routes::Listed>> = None;
+    let (mut tracker, mut route_name, mut route_km, mut route_world) = route_parts(None);
+    if let Some((file, t, name)) = maps.as_ref().and_then(routes::chosen_or_newest) {
+        (tracker, route_name, route_km, route_world) = route_parts(Some((t, &name)));
+        route_file = Some(file);
+    }
     let mut partials = 0;
     let mut bearing = 0.0f64;
     let mut position = None;
@@ -511,9 +507,8 @@ async fn main(spawner: Spawner) -> ! {
                     (Some(from), None) => {
                         // A tap: down and up on the same button.
                         let target = |p: Point| {
-                            touch_targets(&flow, data.calling.is_some(), now)
+                            touch_targets(&flow, data.calling.is_some(), maps.is_some(), now)
                                 .into_iter()
-                                .flatten()
                                 .find(|(area, _)| area.contains(p))
                                 .map(|(_, t)| t)
                         };
@@ -583,6 +578,40 @@ async fn main(spawner: Spawner) -> ! {
                     ride = Some(r);
                     recorder = rec;
                 }
+            }
+            Action::ListRoutes => {
+                let list = route_list
+                    .get_or_insert_with(|| maps.as_ref().map_or(Vec::new(), routes::list));
+                // Entry 0 is "no route".
+                let chosen = route_file
+                    .as_ref()
+                    .and_then(|f| list.iter().position(|l| l.file.name == f.name))
+                    .map_or(0, |i| i + 1);
+                flow.listed(list.len() as u16 + 1, chosen as u16);
+            }
+            Action::ChooseRoute(entry) => {
+                let listed = (entry as usize)
+                    .checked_sub(1)
+                    .and_then(|i| route_list.as_ref()?.get(i));
+                match listed {
+                    None => {
+                        info!("route: none");
+                        (tracker, route_name, route_km, route_world) = route_parts(None);
+                        route_file = None;
+                        routes::remember(None);
+                    }
+                    Some(l) => match maps.as_ref().and_then(|s| routes::read(s, &l.file)) {
+                        Some((route, _)) => {
+                            info!("route: {} ({})", l.file.name, l.name);
+                            (tracker, route_name, route_km, route_world) =
+                                route_parts(Some((Tracker::new(route), &l.name)));
+                            route_file = Some(l.file);
+                            routes::remember(Some(&l.file));
+                        }
+                        None => warn!("route {} could not be read", l.file.name),
+                    },
+                }
+                data.nav = None;
             }
             Action::None | Action::Redraw | Action::Pause | Action::Resume => {}
         }
@@ -806,6 +835,7 @@ async fn main(spawner: Spawner) -> ! {
                     riders: data.group.map(|g| g.riders().count() as u8),
                 },
                 Screen::Summary => Shown::Summary(status, flow.resume_left_min(now_ms)),
+                Screen::Routes => Shown::Routes(status, flow.list_page()),
                 Screen::SosReceived(name) => {
                     let r = data
                         .group
@@ -985,26 +1015,31 @@ async fn main(spawner: Spawner) -> ! {
                             name: "GPS",
                             check: gps.0,
                             detail: gps.1.as_str(),
+                            opens: false,
                         },
                         ReadyItem {
                             name: "SENSORS",
                             check: sensors.0,
                             detail: &sensors.1,
+                            opens: false,
                         },
                         ReadyItem {
                             name: "ROUTE",
                             check: route.0,
                             detail: route.1.as_str(),
+                            opens: maps.is_some(),
                         },
                         ReadyItem {
                             name: "MAP",
                             check: map.0,
                             detail: map.1,
+                            opens: false,
                         },
                         ReadyItem {
                             name: "GROUP",
                             check: group.0,
                             detail: group.1.as_str(),
+                            opens: false,
                         },
                     ],
                 )
@@ -1025,6 +1060,24 @@ async fn main(spawner: Spawner) -> ! {
                     },
                 )
                 .unwrap();
+            }
+            Shown::Routes(status, (page, pages)) => {
+                let list = route_list.as_deref().unwrap_or_default();
+                let none = screens::RouteRow {
+                    name: "No route",
+                    detail: "Ride freely, no navigation",
+                    chosen: route_file.is_none(),
+                };
+                let rows: Vec<screens::RouteRow> = core::iter::once(none)
+                    .chain(list.iter().map(|l| screens::RouteRow {
+                        name: &l.name,
+                        detail: &l.detail,
+                        chosen: route_file.as_ref().is_some_and(|f| f.name == l.file.name),
+                    }))
+                    .skip((page * LIST_ROWS) as usize)
+                    .take(LIST_ROWS as usize)
+                    .collect();
+                screens::draw_routes(fb, &status, &rows, (page, pages)).unwrap();
             }
             Shown::Countdown(n) => screens::draw_sos_countdown(fb, n).unwrap(),
             Shown::Sos(name, about) => {
@@ -1053,30 +1106,56 @@ async fn main(spawner: Spawner) -> ! {
     }
 }
 
+/// Where ROUTE is on the ready screen's checklist.
+const READY_ROUTE_ROW: usize = 2;
+
 /// The buttons on the touch screen as it is now: the tabs beside BOOT and
-/// IO48, and SAVE & END. None on the ride pages while riding.
-fn touch_targets(flow: &Flow, calling: bool, now_ms: u64) -> [Option<(Rectangle, Target)>; 3] {
-    let boot = Some((kit::BOOT_TAB, Target::Boot));
+/// IO48, SAVE & END, the ready screen's ROUTE row and the route list. None
+/// on the ride pages while riding.
+fn touch_targets(
+    flow: &Flow,
+    calling: bool,
+    can_choose_route: bool,
+    now_ms: u64,
+) -> Vec<(Rectangle, Target)> {
+    let boot = (kit::BOOT_TAB, Target::Boot);
     match flow.screen() {
-        Screen::Ready => [boot, Some((screens::READY_START, Target::Io48)), None],
+        Screen::Ready => {
+            let mut t = vec![boot, (screens::READY_START, Target::Io48)];
+            if can_choose_route {
+                t.push((screens::ready_row(READY_ROUTE_ROW), Target::Routes));
+            }
+            t
+        }
+        Screen::Routes => {
+            let (page, pages) = flow.list_page();
+            let mut t = vec![boot, (screens::ROUTES_START, Target::Io48)];
+            t.extend((0..LIST_ROWS).map(|i| (screens::route_row(i), Target::Row(i as u8))));
+            if page > 0 {
+                t.push((screens::ROUTES_PREV, Target::PrevPage));
+            }
+            if page + 1 < pages {
+                t.push((screens::ROUTES_NEXT, Target::NextPage));
+            }
+            t
+        }
         Screen::Ride if flow.paused() => {
             let band = Rectangle::new(
                 Point::new(0, kit::DRAWER_TOP),
                 Size::new(540, (960 - kit::DRAWER_TOP) as u32),
             );
+            let mut t = vec![boot, (ride::PAUSED_RESUME, Target::Io48)];
             // The rider's own call covers SAVE & END.
-            let save = (!calling).then_some((drawer::save_button(band), Target::SaveAndEnd));
-            [boot, Some((ride::PAUSED_RESUME, Target::Io48)), save]
+            if !calling {
+                t.push((drawer::save_button(band), Target::SaveAndEnd));
+            }
+            t
         }
-        Screen::Summary => {
-            let resume = flow.resume_left_min(now_ms).is_some();
-            [
-                boot,
-                resume.then_some((screens::SUMMARY_RESUME, Target::Io48)),
-                None,
-            ]
+        Screen::Summary if flow.resume_left_min(now_ms).is_some() => {
+            vec![boot, (screens::SUMMARY_RESUME, Target::Io48)]
         }
-        _ => [None, None, None],
+        Screen::Summary => vec![boot],
+        _ => Vec::new(),
     }
 }
 
@@ -1093,6 +1172,8 @@ enum Shown {
         riders: Option<u8>,
     },
     Summary(Status, Option<u8>),
+    /// The route list: page and pages.
+    Routes(Status, (u16, u16)),
     Countdown(u8),
     /// The rider calling, and (distance in 10 m, direction, seconds since heard).
     Sos([u8; 3], Option<(u32, i32, u16)>),
@@ -1114,6 +1195,7 @@ impl Shown {
             Shown::Ride(_, Page::Group, _) => "group page",
             Shown::Ready { .. } => "ready screen",
             Shown::Summary(..) => "summary",
+            Shown::Routes(..) => "route list",
             Shown::Countdown(_) => "SOS countdown",
             Shown::Sos(..) => "SOS screen",
         }
@@ -1183,31 +1265,20 @@ fn demo_fix(route: &Route, secs: u32) -> Fix {
 /// Loads and prepares the newest route on the card.
 // Runs once at boot on the main stack; the frame is log formatting temporaries.
 #[allow(clippy::large_stack_frames)]
-fn load_route<D>(store: &MapStore<D>) -> Option<(Tracker, Name<24>)>
-where
-    D: embedded_sdmmc::BlockDevice,
-    D::Error: core::error::Error,
-{
-    let bytes = store
-        .newest_route()
-        .inspect_err(|e| warn!("reading route: {e:?}"))
-        .ok()??;
-    let start = esp_hal::time::Instant::now();
-    let gpx = gpx::parse(&bytes)
-        .inspect_err(|e| warn!("bad GPX: {e:?}"))
-        .ok()?;
-    drop(bytes);
-    let route = Route::new(&gpx.points)?;
-    info!(
-        "route {}: {} m, {} m ascent, {} cues, prepared in {} ms",
-        gpx.name.as_deref().unwrap_or("?"),
-        route.length_m() as u32,
-        route.ascent_m as u32,
-        route.cues.len(),
-        start.elapsed().as_millis()
-    );
-    let name = Name::new(gpx.name.as_deref().unwrap_or(""));
-    Some((Tracker::new(route), name))
+/// What the loop keeps of a route: the tracker, its name, its length in
+/// km, and its points for drawing on the map.
+fn route_parts(route: Option<(Tracker, &str)>) -> (Option<Tracker>, Name<24>, u32, Vec<World>) {
+    let Some((tracker, name)) = route else {
+        return (None, Name::default(), 0, Vec::new());
+    };
+    let km = (tracker.route().length_m() / 1000.0 + 0.5) as u32;
+    let world = tracker
+        .route()
+        .points
+        .iter()
+        .map(|p| World::from_e7(p.pos.lat_e7, p.pos.lon_e7))
+        .collect();
+    (Some(tracker), Name::new(name), km, world)
 }
 
 fn show<I2C: embedded_hal::i2c::I2c>(

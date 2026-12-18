@@ -24,7 +24,17 @@ pub struct ReadyItem<'a> {
     pub name: &'a str,
     pub check: Check,
     pub detail: &'a str,
+    /// Touching the row opens a screen (the route list): it shows a
+    /// chevron.
+    pub opens: bool,
 }
+
+/// Where the ready screen's checklist rows are, for touch.
+pub fn ready_row(index: usize) -> Rectangle {
+    let (y, h) = (STATUS_H + 12 + READY_ROW_H * index as i32, READY_ROW_H);
+    Rectangle::new(Point::new(0, y), Size::new(540, h as u32))
+}
+const READY_ROW_H: i32 = 96;
 
 /// The first screen after waking: everything needed to ride at a glance,
 /// and how to start. The rider can also just ride off: recording starts
@@ -39,8 +49,11 @@ where
     // No title: the checks, and START beside IO48, say it all.
     let mut y = STATUS_H + 12;
     // Five rows end above the tabs beside the buttons.
-    let row_h = 96;
+    let row_h = READY_ROW_H;
     for item in items {
+        if item.opens {
+            kit::chevron(target, Point::new(w - MARGIN - 10, y + row_h / 2), 16)?;
+        }
         kit::hline(target, MARGIN, w - MARGIN, y, kit::RULE)?;
         let c = Point::new(MARGIN + 18, y + row_h / 2);
         match item.check {
@@ -64,14 +77,15 @@ where
             Align::Left,
             Gray4::BLACK,
         )?;
-        let f = font::fit(&[&font::TEXT, &font::LABEL], item.detail, w - MARGIN - tx);
-        f.draw(
+        let room = w - MARGIN - tx - if item.opens { 40 } else { 0 };
+        let f = font::fit(&[&font::TEXT, &font::LABEL], item.detail, room);
+        f.draw_clipped(
             target,
             item.detail,
             Point::new(tx, y + row_h - 14),
-            Align::Left,
             VAlign::Baseline,
             Gray4::BLACK,
+            room,
         )?;
         y += row_h;
     }
@@ -86,6 +100,107 @@ where
         VAlign::Baseline,
         Gray4::BLACK,
     )?;
+    Ok(())
+}
+
+/// One entry of the route list.
+pub struct RouteRow<'a> {
+    pub name: &'a str,
+    /// Length and climbing: "42 km, 512 m up".
+    pub detail: &'a str,
+    /// The route in use.
+    pub chosen: bool,
+}
+
+/// Where the route list's rows are, for touch.
+pub fn route_row(index: u16) -> Rectangle {
+    let y = ROUTES_TOP + ROUTE_ROW_H * index as i32;
+    Rectangle::new(Point::new(0, y), Size::new(540, ROUTE_ROW_H as u32))
+}
+const ROUTES_TOP: i32 = STATUS_H + 64;
+const ROUTE_ROW_H: i32 = 88;
+/// The route list's START, beside IO48: the ride can start from here.
+pub const ROUTES_START: Rectangle = kit::io48_tab(300);
+/// The route list's page buttons, below the tabs.
+pub const ROUTES_PREV: Rectangle = Rectangle::new(Point::new(MARGIN, 784), Size::new(240, 136));
+pub const ROUTES_NEXT: Rectangle =
+    Rectangle::new(Point::new(540 - MARGIN - 240, 784), Size::new(240, 136));
+
+/// The routes on the card, to choose one before the ride: a page of
+/// [`LIST_ROWS`](crate::flow::LIST_ROWS) rows, `page` of `pages`. The one
+/// in use has a filled dot.
+pub fn draw_routes<D>(
+    target: &mut D,
+    status: &Status,
+    rows: &[RouteRow],
+    (page, pages): (u16, u16),
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let w = target.bounding_box().size.width as i32;
+    target.clear(Gray4::WHITE)?;
+    kit::status_row(target, w, status)?;
+    let head = STATUS_H + 22;
+    kit::label(
+        target,
+        "ROUTES",
+        Point::new(MARGIN, head),
+        Align::Left,
+        Gray4::BLACK,
+    )?;
+    if pages > 1 {
+        let text = fmt_buf!(16, "{} / {}", page + 1, pages);
+        kit::label(
+            target,
+            text.as_str(),
+            Point::new(w - MARGIN, head),
+            Align::Right,
+            Gray4::BLACK,
+        )?;
+    }
+    for (i, row) in rows.iter().enumerate() {
+        let area = route_row(i as u16);
+        let y = area.top_left.y;
+        kit::hline(target, MARGIN, w - MARGIN, y, kit::RULE)?;
+        let c = Point::new(MARGIN + 18, y + ROUTE_ROW_H / 2);
+        let dot = Circle::with_center(c, 28);
+        if row.chosen {
+            dot.into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
+                .draw(target)?;
+        } else {
+            dot.into_styled(PrimitiveStyle::with_stroke(Gray4::BLACK, 4))
+                .draw(target)?;
+        }
+        let tx = MARGIN + 60;
+        let room = w - MARGIN - tx;
+        font::TEXT.draw_clipped(
+            target,
+            row.name,
+            Point::new(tx, y + 42),
+            VAlign::Baseline,
+            Gray4::BLACK,
+            room,
+        )?;
+        font::LABEL.draw_clipped(
+            target,
+            row.detail,
+            Point::new(tx, y + ROUTE_ROW_H - 12),
+            VAlign::Baseline,
+            Gray4::BLACK,
+            room,
+        )?;
+    }
+    let bottom = route_row(rows.len() as u16).top_left.y;
+    kit::hline(target, MARGIN, w - MARGIN, bottom, kit::RULE)?;
+    kit::side_tab(target, kit::BOOT_TAB, "BACK", false)?;
+    kit::side_tab(target, ROUTES_START, "START", true)?;
+    if page > 0 {
+        kit::touch_button(target, ROUTES_PREV, "PREVIOUS", None, false)?;
+    }
+    if page + 1 < pages {
+        kit::touch_button(target, ROUTES_NEXT, "MORE", None, false)?;
+    }
     Ok(())
 }
 

@@ -338,6 +338,21 @@ where
     )
 }
 
+/// A chevron pointing right, its tip at `tip`, `size` px tall each way:
+/// "touch to open".
+pub fn chevron<D>(target: &mut D, tip: Point, size: i32) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let style = PrimitiveStyle::with_stroke(Gray4::BLACK, 5);
+    for dy in [-size, size] {
+        Line::new(Point::new(tip.x - size, tip.y + dy), tip)
+            .into_styled(style)
+            .draw(target)?;
+    }
+    Ok(())
+}
+
 /// Slim marks on the left edge beside BOOT and IO48, on the ride pages
 /// while riding: they show where the buttons are and cover nothing.
 pub fn side_marks<D>(target: &mut D) -> Result<(), D::Error>

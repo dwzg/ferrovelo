@@ -149,9 +149,9 @@ urgent wins:
 
 ## Full screens
 
-| Ready | Ride saved | SOS countdown | SOS received | Asleep |
-|---|---|---|---|---|
-| <img src="ui/ready.png" width="150"> | <img src="ui/summary.png" width="150"> | <img src="ui/sos-countdown.png" width="150"> | <img src="ui/sos-received.png" width="150"> | <img src="ui/sleep.png" width="150"> |
+| Ready | Route list | Ride saved | SOS countdown | SOS received | Asleep |
+|---|---|---|---|---|---|
+| <img src="ui/ready.png" width="150"> | <img src="ui/routes.png" width="150"> | <img src="ui/summary.png" width="150"> | <img src="ui/sos-countdown.png" width="150"> | <img src="ui/sos-received.png" width="150"> | <img src="ui/sleep.png" width="150"> |
 
 - **Ready** after waking shows a checklist (GPS, sensors, route, map,
   group) with filled, open or missing marks, and how to start. You can
@@ -180,7 +180,7 @@ is standing still. PWR and RST on the right side are left to the board.
 | **IO48** press | start, pause, resume (and resume a ride just saved) |
 | **IO48** hold 3 s | while paused: save and end. From 0.5 s the RESUME tab becomes a bar that fills up; it acts at 3 s, so you know when to let go, and letting go before then does nothing |
 | either button | "seen" on another rider's SOS; cancels the SOS countdown |
-| **touch** | the tabs beside the buttons, and SAVE & END while paused; only on the ready screen, while paused and on the summary, never on the ride pages while riding |
+| **touch** | the tabs beside the buttons, SAVE & END while paused, and the ready screen's ROUTE row, which opens the route list; only on the ready screen and the route list, while paused and on the summary, never on the ride pages while riding |
 | **touch** the bottom band (group ride) | "wait for me" on or off; hold 3 s for the SOS countdown (5 s, a tap or press cancels it), hold 3 s again to end the SOS |
 
 **Tabs beside the buttons.** Like an e-reader, the screen says what each
@@ -194,6 +194,7 @@ screens where touch works, touching it does what pressing the button does:
 | Riding | mark | mark |
 | Paused | NEXT PAGE | RESUME (SAVE & END below, in the bottom band) |
 | Ready | RIDE PAGES | START |
+| Route list | BACK | START |
 | Ride saved | DONE | RESUME, with the minutes left |
 | SOS countdown | CANCEL | CANCEL |
 | A rider's SOS | SEEN | SEEN |
@@ -209,7 +210,7 @@ sleep gesture: the board sleeps by itself 5 minutes after a ride is saved
 (the time it can still be resumed), after 15 minutes without input with no
 ride going, and after 30 minutes without moving on the battery.
 
-<img src="ui/ready.png" width="200" alt="Ready"> <img src="ui/data-paused.png" width="200" alt="Paused"> <img src="ui/summary.png" width="200" alt="Ride saved">
+<img src="ui/ready.png" width="200" alt="Ready"> <img src="ui/data-paused.png" width="200" alt="Paused"> <img src="ui/data-holding.png" width="200" alt="Holding IO48 to save"> <img src="ui/summary.png" width="200" alt="Ride saved">
 
 Diagnostics: hold IO48 while pressing RST for rulers along the edges and a
 cross wherever the screen is touched.
@@ -228,7 +229,7 @@ cross wherever the screen is touched.
 
 ## Not built yet
 
-- Touch setup before the ride: choosing the route, pairing sensors.
+- Pairing sensors by touch.
 - Climb detection that fills `RideData::climb`. That needs elevation along
   the route.
 - Street names for turns. That needs matching the route to the map.

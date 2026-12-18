@@ -13,6 +13,7 @@ pub mod lora;
 pub mod power;
 pub mod probe;
 pub mod ride;
+pub mod routes;
 pub mod sensors;
 pub mod spi;
 pub mod storage;

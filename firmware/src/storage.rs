@@ -36,9 +36,17 @@ const OPEN_REGIONS: usize = 3;
 /// Tile cache budget in bytes (PSRAM).
 const CACHE_BYTES: usize = 2 * 1024 * 1024;
 
-/// A fixed timestamp: the store only reads.
 /// Directory for ride logs.
 pub const RIDE_DIR: &str = "RIDES";
+
+/// A GPX file in `ROUTES`.
+#[derive(Clone, Copy, Debug)]
+pub struct RouteFile {
+    /// The short (8.3) name: the card's long names are not read.
+    pub name: ShortFileName,
+    pub mtime: Timestamp,
+    pub size: u32,
+}
 
 /// UTC from the GNSS for file timestamps, packed like a FAT date and time
 /// (date in the high half). Zero until the first fix with a time.
@@ -315,41 +323,57 @@ where
         Ok(written?)
     }
 
-    pub fn newest_route(&self) -> Result<Option<Vec<u8>>, Error<D::Error>> {
+    /// The GPX files in `ROUTES`, newest first.
+    pub fn routes(&self) -> Result<Vec<RouteFile>, Error<D::Error>> {
+        let Ok(dir) = self.volumes.open_dir(self.root, ROUTE_DIR) else {
+            return Ok(Vec::new());
+        };
+        let mut routes = Vec::new();
+        let listed = self.volumes.iterate_dir(dir, |entry| {
+            let is_gpx = entry.name.extension().eq_ignore_ascii_case(b"GPX");
+            if is_gpx && !entry.attributes.is_directory() {
+                routes.push(RouteFile {
+                    name: entry.name,
+                    mtime: entry.mtime,
+                    size: entry.size,
+                });
+            }
+            ControlFlow::Continue(())
+        });
+        self.volumes.close_dir(dir)?;
+        listed?;
+        routes.sort_by_key(|r| core::cmp::Reverse(r.mtime));
+        Ok(routes)
+    }
+
+    /// The bytes of a route from [`routes`](Self::routes), or `None` if it
+    /// is gone or too big.
+    pub fn read_route(&self, route: &RouteFile) -> Result<Option<Vec<u8>>, Error<D::Error>> {
+        if route.size > MAX_ROUTE_BYTES {
+            warn!(
+                "route {} is {} bytes, more than the {MAX_ROUTE_BYTES} supported",
+                route.name, route.size
+            );
+            return Ok(None);
+        }
         let Ok(dir) = self.volumes.open_dir(self.root, ROUTE_DIR) else {
             return Ok(None);
         };
-        let result = self.newest_route_in(dir);
+        let result = (|| {
+            let Ok(file) = self
+                .volumes
+                .open_file_in_dir(dir, route.name, Mode::ReadOnly)
+            else {
+                return Ok(None);
+            };
+            let mut bytes = vec![0u8; route.size as usize];
+            let read = self.read_at(file, 0, &mut bytes);
+            self.volumes.close_file(file)?;
+            read?;
+            Ok(Some(bytes))
+        })();
         self.volumes.close_dir(dir)?;
         result
-    }
-
-    fn newest_route_in(&self, dir: RawDirectory) -> Result<Option<Vec<u8>>, Error<D::Error>> {
-        let mut newest: Option<(ShortFileName, Timestamp, u32)> = None;
-        self.volumes.iterate_dir(dir, |entry| {
-            let is_gpx = entry.name.extension().eq_ignore_ascii_case(b"GPX");
-            if is_gpx
-                && !entry.attributes.is_directory()
-                && newest.as_ref().is_none_or(|n| entry.mtime > n.1)
-            {
-                newest = Some((entry.name, entry.mtime, entry.size));
-            }
-            ControlFlow::Continue(())
-        })?;
-        let Some((name, _, size)) = newest else {
-            return Ok(None);
-        };
-        if size > MAX_ROUTE_BYTES {
-            warn!("route {name} is {size} bytes, more than the {MAX_ROUTE_BYTES} supported");
-            return Ok(None);
-        }
-        let file = self.volumes.open_file_in_dir(dir, name, Mode::ReadOnly)?;
-        let mut bytes = vec![0u8; size as usize];
-        let read = self.read_at(file, 0, &mut bytes);
-        self.volumes.close_file(file)?;
-        read?;
-        info!("route {name}: {size} bytes");
-        Ok(Some(bytes))
     }
 
     fn read_at(&self, file: RawFile, offset: u32, buf: &mut [u8]) -> Result<(), Error<D::Error>> {

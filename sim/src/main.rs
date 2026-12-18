@@ -120,6 +120,8 @@ enum Screen {
     Ready,
     /// After saving a ride.
     Summary,
+    /// The route list, to choose one before the ride (second page).
+    Routes,
     /// The countdown after holding IO48 for SOS.
     SosCountdown,
     /// The diagnostics ruler, with two touches marked.
@@ -298,6 +300,35 @@ fn main() -> anyhow::Result<()> {
                 }),
             },
         ),
+        Screen::Routes => {
+            let status = ferrovelo_core::ui::kit::Status {
+                clock: (8, 42),
+                battery_pct: 97,
+                gps_fix: true,
+                ..Default::default()
+            };
+            let row = |name, detail, chosen| screens::RouteRow {
+                name,
+                detail,
+                chosen,
+            };
+            screens::draw_routes(
+                &mut fb,
+                &status,
+                &[
+                    row("Sunday loop", "84 km, 1240 m up, 14 Dec", true),
+                    row("Lake and back", "52 km, 310 m up, 2 Dec", false),
+                    row(
+                        "Gravel over the ridge, long version",
+                        "118 km, 2140 m up, 30 Nov",
+                        false,
+                    ),
+                    row("Coffee run", "23 km, 180 m up, 21 Nov", false),
+                    row("COMMUTE.GPX", "14 km, 95 m up, 3 Nov", false),
+                ],
+                (1, 3),
+            )
+        }
         Screen::Ready => {
             let status = ferrovelo_core::ui::kit::Status {
                 clock: (8, 41),
@@ -313,26 +344,31 @@ fn main() -> anyhow::Result<()> {
                         name: "GPS",
                         check: Check::Ok,
                         detail: "3D fix, 11 satellites",
+                        opens: false,
                     },
                     ReadyItem {
                         name: "SENSORS",
                         check: Check::Ok,
                         detail: "Heart rate, power",
+                        opens: false,
                     },
                     ReadyItem {
                         name: "ROUTE",
                         check: Check::Ok,
                         detail: "Sunday loop, 84 km, 1240 m up",
+                        opens: true,
                     },
                     ReadyItem {
                         name: "MAP",
                         check: Check::Ok,
                         detail: "Covers this area",
+                        opens: false,
                     },
                     ReadyItem {
                         name: "GROUP",
                         check: Check::Waiting,
                         detail: "Listening, 3 riders heard",
+                        opens: false,
                     },
                 ],
             )

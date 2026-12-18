@@ -81,7 +81,8 @@ output directory to it as `MAPS` (so the card holds `MAPS/6/<x>/<y>.fvm`).
 
 Routes: put GPX files (tracks or routes, from any planner) in `ROUTES/` on the
 card, with 8.3 file names such as `ROUTES/ALPS1.GPX`. The newest one is loaded
-at start-up. In the simulator, `--gpx route.gpx --along 4.05` places the rider
+at start-up; touch ROUTE on the ready screen to choose another (or none). The
+choice lasts through sleep, until the board is switched off or reset. In the simulator, `--gpx route.gpx --along 4.05` places the rider
 4.05 km along a route (`--offset 120` puts them 120 m off it):
 
 ```sh

@@ -11,6 +11,9 @@
 //!   when to let go. From [`HOLD_SHOW_MS`] a bar fills up beside IO48
 //!   (see [`Flow::hold`]); letting go before it is full does nothing.
 //!
+//! Before the ride, touching the ready screen's ROUTE row opens the list
+//! of routes; touching one chooses it. BOOT goes back from the list.
+//!
 //! Either button acknowledges an alert (another rider's SOS). The board
 //! goes to sleep by itself: [`SUMMARY_SLEEP_MS`] after a ride is saved, or
 //! [`IDLE_SLEEP_MS`] after the last input with no ride going.
@@ -38,6 +41,8 @@ pub enum Screen {
     Ride,
     /// After saving a ride.
     Summary,
+    /// The routes on the card, to choose one before the ride.
+    Routes,
     /// Another rider calls SOS: shown until acknowledged.
     SosReceived([u8; 3]),
 }
@@ -65,7 +70,15 @@ pub enum Action {
     End,
     /// Reopen the ride that was just saved.
     ResumeEnded,
+    /// The route list opened: read the routes, then call
+    /// [`Flow::listed`].
+    ListRoutes,
+    /// Use this entry of the route list (0 is "no route").
+    ChooseRoute(u16),
 }
+
+/// Rows of the route list on one page.
+pub const LIST_ROWS: u16 = 5;
 
 /// A button on the touch screen. The tabs beside BOOT and IO48 do what a
 /// press of that button does; SAVE & END is the one touch-only button.
@@ -76,6 +89,12 @@ pub enum Target {
     Boot,
     Io48,
     SaveAndEnd,
+    /// The ready screen's ROUTE row: opens the route list.
+    Routes,
+    /// A row of the route list, counted on the page shown.
+    Row(u8),
+    PrevPage,
+    NextPage,
 }
 
 /// A press-or-hold button.
@@ -142,6 +161,9 @@ pub struct Flow {
     io48: Key,
     ended_at: Option<u64>,
     last_input: u64,
+    /// The route list: entries, and the page shown.
+    list_len: u16,
+    list_page: u16,
     /// Riders whose SOS was acknowledged, so it does not come back.
     acked: [Option<[u8; 3]>; 8],
 }
@@ -158,6 +180,8 @@ impl Flow {
             io48: Key::default(),
             ended_at: None,
             last_input: 0,
+            list_len: 0,
+            list_page: 0,
             acked: [None; 8],
         }
     }
@@ -187,6 +211,18 @@ impl Flow {
         Some(left.div_ceil(60_000) as u8)
     }
 
+    /// The page of the route list shown, and how many there are.
+    pub fn list_page(&self) -> (u16, u16) {
+        (self.list_page, self.list_len.div_ceil(LIST_ROWS).max(1))
+    }
+
+    /// The route list was read: `len` entries, with `chosen` the one in
+    /// use. Opens the page with that one.
+    pub fn listed(&mut self, len: u16, chosen: u16) {
+        self.list_len = len;
+        self.list_page = chosen.min(len.saturating_sub(1)) / LIST_ROWS;
+    }
+
     /// How far the IO48 hold to save and end has got, in steps of
     /// [`HOLD_STEPS`] (the last one is when it acts), or `None` when there
     /// is no bar to show: not paused, not held, or not held long enough
@@ -205,7 +241,7 @@ impl Flow {
     pub fn sleep_due(&self, now_ms: u64) -> bool {
         match (self.screen, self.ride) {
             (Screen::Summary, _) => self.resume_left_min(now_ms).is_none(),
-            (Screen::Ready | Screen::Ride, RideState::Idle) => {
+            (Screen::Ready | Screen::Routes | Screen::Ride, RideState::Idle) => {
                 now_ms.saturating_sub(self.last_input) >= IDLE_SLEEP_MS
             }
             _ => false,
@@ -223,11 +259,11 @@ impl Flow {
         self.ride = RideState::Riding;
         self.ended_at = None;
         match (self.screen, self.back) {
-            (Screen::Ready | Screen::Summary, _) => {
+            (Screen::Ready | Screen::Routes | Screen::Summary, _) => {
                 self.screen = Screen::Ride;
                 Action::Redraw
             }
-            (Screen::SosReceived(_), Screen::Ready | Screen::Summary) => {
+            (Screen::SosReceived(_), Screen::Ready | Screen::Routes | Screen::Summary) => {
                 self.back = Screen::Ride;
                 Action::None
             }
@@ -296,6 +332,30 @@ impl Flow {
             Target::Io48 => self.io48_gesture(Gesture::Press, now_ms),
             Target::SaveAndEnd if self.screen == Screen::Ride && self.paused() => self.end(now_ms),
             Target::SaveAndEnd => Action::None,
+            Target::Routes if self.screen == Screen::Ready => {
+                self.screen = Screen::Routes;
+                self.list_page = 0;
+                Action::ListRoutes
+            }
+            Target::Row(row) if self.screen == Screen::Routes => {
+                let entry = self.list_page * LIST_ROWS + u16::from(row);
+                if u16::from(row) >= LIST_ROWS || entry >= self.list_len {
+                    return Action::None;
+                }
+                self.screen = Screen::Ready;
+                Action::ChooseRoute(entry)
+            }
+            Target::PrevPage if self.screen == Screen::Routes && self.list_page > 0 => {
+                self.list_page -= 1;
+                Action::Redraw
+            }
+            Target::NextPage
+                if self.screen == Screen::Routes && self.list_page + 1 < self.list_page().1 =>
+            {
+                self.list_page += 1;
+                Action::Redraw
+            }
+            Target::Routes | Target::Row(_) | Target::PrevPage | Target::NextPage => Action::None,
         }
     }
 
@@ -303,6 +363,7 @@ impl Flow {
         match self.screen {
             Screen::SosReceived(name) => self.acknowledge(name),
             Screen::Ready => self.screen = Screen::Ride,
+            Screen::Routes => self.screen = Screen::Ready,
             Screen::Ride => self.page = self.page.next(self.in_group),
             Screen::Summary => {
                 self.screen = Screen::Ready;
@@ -318,7 +379,7 @@ impl Flow {
                 self.acknowledge(name);
                 Action::Redraw
             }
-            (Screen::Ready | Screen::Ride, RideState::Idle, _) => {
+            (Screen::Ready | Screen::Routes | Screen::Ride, RideState::Idle, _) => {
                 self.screen = Screen::Ride;
                 self.ride = RideState::Riding;
                 Action::Start
@@ -442,6 +503,33 @@ mod tests {
         // Held to the end, it saves; no bar on the summary.
         assert_eq!(io48_long(&mut f, 6_000), Action::End);
         assert_eq!(f.hold(6_000 + LONG_HOLD_MS + 100), None);
+    }
+
+    #[test]
+    fn choosing_a_route() {
+        let mut f = Flow::new(false);
+        // Rows do nothing off the list.
+        assert_eq!(f.tap(Target::Row(0), 0), Action::None);
+        assert_eq!(f.tap(Target::Routes, 0), Action::ListRoutes);
+        assert_eq!(f.screen(), Screen::Routes);
+        // 12 entries, the 7th in use: three pages, open on the second.
+        f.listed(12, 6);
+        assert_eq!(f.list_page(), (1, 3));
+        assert_eq!(f.tap(Target::NextPage, 0), Action::Redraw);
+        assert_eq!(f.tap(Target::NextPage, 0), Action::None);
+        // The last page has two rows.
+        assert_eq!(f.tap(Target::Row(2), 0), Action::None);
+        assert_eq!(f.tap(Target::Row(1), 0), Action::ChooseRoute(11));
+        assert_eq!(f.screen(), Screen::Ready);
+        // BOOT goes back; IO48 starts from the list too.
+        f.tap(Target::Routes, 0);
+        assert_eq!(boot(&mut f, 0), Action::Redraw);
+        assert_eq!(f.screen(), Screen::Ready);
+        f.tap(Target::Routes, 0);
+        assert_eq!(io48(&mut f, 1_000), Action::Start);
+        assert_eq!(f.screen(), Screen::Ride);
+        // Not while riding.
+        assert_eq!(f.tap(Target::Routes, 2_000), Action::None);
     }
 
     #[test]

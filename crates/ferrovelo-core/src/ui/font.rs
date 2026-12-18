@@ -161,6 +161,36 @@ impl Font {
         self.draw_tracked(target, text, at, align, valign, color, 0)
     }
 
+    /// Draws `text` left-aligned at `at`, cut short with "..." if it is
+    /// wider than `max_width`.
+    pub fn draw_clipped<D>(
+        &self,
+        target: &mut D,
+        text: &str,
+        at: Point,
+        valign: VAlign,
+        color: Gray4,
+        max_width: i32,
+    ) -> Result<(), D::Error>
+    where
+        D: DrawTarget<Color = Gray4>,
+    {
+        let shown = clip(self, text, max_width);
+        let end = self.draw(target, shown, at, Align::Left, valign, color)?;
+        if shown.len() < text.len() {
+            let x = at.x + end.size.width as i32;
+            self.draw(
+                target,
+                "...",
+                Point::new(x, at.y),
+                Align::Left,
+                valign,
+                color,
+            )?;
+        }
+        Ok(())
+    }
+
     /// [`Font::draw`] with extra space between characters, for labels.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_tracked<D>(
@@ -252,9 +282,36 @@ pub fn fit<'a>(fonts: &[&'a Font], text: &str, max_width: i32) -> &'a Font {
         .unwrap_or(&LABEL)
 }
 
+/// The longest start of `text` that fits `max_width`, with room left for
+/// "..." if it is cut short.
+pub fn clip<'a>(font: &Font, text: &'a str, max_width: i32) -> &'a str {
+    if font.width(text, 0) <= max_width {
+        return text;
+    }
+    let room = max_width - font.width("...", 0);
+    let mut end = 0;
+    for (i, c) in text.char_indices() {
+        let next = i + c.len_utf8();
+        if font.width(&text[..next], 0) > room {
+            break;
+        }
+        end = next;
+    }
+    text[..end].trim_end_matches([' ', ','])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clips_to_fit_with_room_for_dots() {
+        let text = "Gravel over the ridge, long version";
+        assert_eq!(clip(&TEXT, text, 10_000), text);
+        let cut = clip(&TEXT, text, 300);
+        assert!(cut.len() < text.len() && text.starts_with(cut));
+        assert!(TEXT.width(cut, 0) + TEXT.width("...", 0) <= 300);
+    }
 
     #[test]
     fn digits_are_tabular() {
