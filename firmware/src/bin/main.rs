@@ -387,7 +387,7 @@ async fn main(spawner: Spawner) -> ! {
     let mut button_armed = false;
     let mut button_ticks = 0u32;
     let mut last_moving = 0u32;
-    let mut last_drawn = None;
+    let mut last_drawn: Option<(RideData, Option<(LatLon, f64)>)> = None;
     // The side button's calls to the group (wait, SOS).
     let mut calls = ferrovelo_group::Calls::default();
     let mut call_changed = false;
@@ -580,14 +580,23 @@ async fn main(spawner: Spawner) -> ! {
             let _ = panel.expander().set(expander::GNSS_LORA_EN, false);
             power::deep_sleep(boot_button, p.LPWR);
         }
-        let redraw = ticks.is_multiple_of(REDRAW_SECS) || call_changed;
-        // A new call gets a full update: it clears what the status bar
-        // leaves behind, and the flash shows the press was taken.
-        if call_changed {
-            partials = 0;
+        let redraw = ticks.is_multiple_of(REDRAW_SECS);
+        ticks += 1;
+        // A new call: redraw only the status bar over what is shown, with
+        // a quick partial update (black and white, so it stays clean).
+        if call_changed && let Some((drawn, _)) = last_drawn.as_mut() {
+            call_changed = false;
+            let start = esp_hal::time::Instant::now();
+            next.copy_from_slice(&shown);
+            ride::draw_status_bar(&mut Framebuffer::new(&mut next, Rotation::Portrait), &data)
+                .unwrap();
+            drawn.calling = data.calling;
+            show(&mut panel, &mut shown, &next, UpdateMode::Partial, waveform);
+            info!("call shown in {} ms", start.elapsed().as_millis());
+            partials = (partials + 1) % PARTIALS_PER_FULL;
+            continue;
         }
         call_changed = false;
-        ticks += 1;
         if !redraw {
             continue;
         }

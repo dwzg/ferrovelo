@@ -59,14 +59,7 @@ where
 
     let thick = PrimitiveStyle::with_stroke(Gray4::BLACK, 3);
 
-    // Status bar, or this rider's call to the group in its place.
-    match data.calling {
-        Some(call) => draw_call(target, w, call)?,
-        None => draw_status(target, w, data)?,
-    }
-    Line::new(Point::new(0, STATUS_H), Point::new(w, STATUS_H))
-        .into_styled(thick)
-        .draw(target)?;
+    draw_status_bar(target, data)?;
 
     // Portrait: map on top, values below. Landscape: map left, values right.
     let content_top = STATUS_H + 2;
@@ -111,6 +104,26 @@ where
     };
     divider.into_styled(thick).draw(target)?;
     draw_values(target, &data_area, data)
+}
+
+/// Draws only the status bar (or the rider's call in its place) over what
+/// is there: enough when nothing else changed, and much faster than
+/// [`draw`] with its map.
+pub fn draw_status_bar<D>(target: &mut D, data: &RideData) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let w = target.bounding_box().size.width as i32;
+    Rectangle::new(Point::zero(), Size::new(w as u32, STATUS_H as u32))
+        .into_styled(PrimitiveStyle::with_fill(Gray4::WHITE))
+        .draw(target)?;
+    match data.calling {
+        Some(call) => draw_call(target, w, call)?,
+        None => draw_status(target, w, data)?,
+    }
+    Line::new(Point::new(0, STATUS_H), Point::new(w, STATUS_H))
+        .into_styled(PrimitiveStyle::with_stroke(Gray4::BLACK, 3))
+        .draw(target)
 }
 
 fn draw_status<D>(target: &mut D, w: i32, data: &RideData) -> Result<(), D::Error>
@@ -352,4 +365,56 @@ where
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use crate::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
+    use crate::ui::group::Call;
+    use std::vec;
+
+    fn full(data: &RideData) -> std::vec::Vec<u8> {
+        let mut buf = vec![0u8; BUFFER_LEN];
+        draw(
+            &mut Framebuffer::new(&mut buf, Rotation::Portrait),
+            data,
+            placeholder_map,
+        )
+        .unwrap();
+        buf
+    }
+
+    #[test]
+    fn status_bar_alone_matches_a_full_redraw() {
+        let plain = RideData {
+            speed_dkmh: 274,
+            battery_pct: 83,
+            recording: true,
+            ..Default::default()
+        };
+        for (from, to) in [
+            (None, Some(Call::Wait)),
+            (Some(Call::Wait), Some(Call::Sos)),
+            (Some(Call::Sos), None),
+        ] {
+            let before = RideData {
+                calling: from,
+                ..plain
+            };
+            let after = RideData {
+                calling: to,
+                ..plain
+            };
+            let mut quick = full(&before);
+            draw_status_bar(
+                &mut Framebuffer::new(&mut quick, Rotation::Portrait),
+                &after,
+            )
+            .unwrap();
+            assert!(quick == full(&after), "{from:?} -> {to:?}");
+        }
+    }
 }
