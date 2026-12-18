@@ -56,7 +56,7 @@ repeatable if every frame, and every row within it, keeps the same pace:
   start pulse and preparing the next frame);
 - after the last frame an all-hold frame ends the last pulse on time;
 - each update logs how far rows fell behind their slots (normally under
-  0.2 ms, from interrupts) and warns above 2 % of the frame period.
+  0.2 ms, from interrupts) and warns above a tenth of the frame period.
 
 Rows are encoded on both cores (`ferrovelo_core::epd::pipeline`): the
 second core fills a small ring of encoded rows, and the driving core helps

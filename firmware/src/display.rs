@@ -341,9 +341,10 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
             frame_late.as_micros(),
             latest.as_micros(),
         );
-        // A row δ late gets a pulse δ longer in one frame and δ shorter in the
-        // next; a few percent of the frame period still shows in the grays.
-        if latest.max(frame_late) > frame_period / 50 {
+        // A row δ late gets a pulse δ longer in one frame and δ shorter in
+        // the next. Tones are whole pulses apart, so a tenth of one is the
+        // most that can go unseen; interrupts cause up to ~0.5 ms.
+        if latest.max(frame_late) > frame_period / 10 {
             warn!("EPD: rows fell behind their slots, grays may be off");
         }
         Ok(())
