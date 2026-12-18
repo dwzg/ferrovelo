@@ -73,6 +73,9 @@ const TEST_PATTERN_SECS: Option<u64> = None;
 /// 15, 14, … 0 pulses from white, labelled with the counts. A photo of it
 /// is what the pulse table in `Waveform::DEFAULT` is fitted to.
 const CALIBRATE: bool = false;
+/// Show the lighten calibration (see `test_pattern::draw_lighten_calibration`)
+/// for five minutes at start-up, to photograph.
+const CALIBRATE_LIGHTEN: bool = false;
 /// Capture the panel control lines during the first update (bring-up).
 const PROBE: bool = false;
 /// Ride the loaded route at 18 km/h instead of reading the GNSS: for
@@ -339,6 +342,18 @@ async fn main(spawner: Spawner) -> ! {
         panel.probe_next_update();
     } else {
         ferrovelo_firmware::encoder::start_worker(p.CPU_CTRL);
+    }
+
+    if CALIBRATE_LIGHTEN {
+        let cal = Waveform::CALIBRATION;
+        for (lightened, mode) in [(false, UpdateMode::Full), (true, UpdateMode::Partial)] {
+            let fb = &mut Framebuffer::new(&mut next, Rotation::Landscape);
+            test_pattern::draw_lighten_calibration(fb, lightened).unwrap();
+            show(&mut panel, &mut shown, &next, mode, cal);
+            Timer::after(Duration::from_secs(1)).await;
+        }
+        info!("lighten calibration on screen for 5 minutes");
+        Timer::after(Duration::from_secs(300)).await;
     }
 
     if let Some(secs) = TEST_PATTERN_SECS {
@@ -726,7 +741,7 @@ fn show<I2C: embedded_hal::i2c::I2c>(
     mode: UpdateMode,
     waveform: Waveform,
 ) {
-    match panel.update(shown, next, &UpdatePlan::new(mode, waveform)) {
+    match panel.update(shown, next, &UpdatePlan::new(mode, waveform).fitted(shown, next)) {
         Ok(()) => shown.copy_from_slice(next),
         Err(e) => error!("display update failed: {e:?}"),
     }

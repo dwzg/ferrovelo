@@ -53,6 +53,11 @@ pub struct Waveform {
     /// one frame period: `ROWS` × this, plus the driver's short gap between
     /// frames. The pulse counts are calibrated for it.
     pub row_period_us: u16,
+    /// Lighten pulses per 100 darken pulses' worth of change in a partial
+    /// update. On this panel a lighten pulse moves a pixel further than a
+    /// darken pulse: lightening by the plain difference overshoots (black
+    /// text lightened to light gray came out white).
+    pub lighten_pct: u8,
 }
 
 impl Waveform {
@@ -71,12 +76,17 @@ impl Waveform {
         mono_frames: 10,
         row_time_us: 12,
         row_period_us: 40,
+        // Provisional, from one photo: 8 lighten pulses from black gave white
+        // (12 darken pulses' worth or more). To be measured with the lighten
+        // calibration screen.
+        lighten_pct: 67,
     };
 
     /// For measuring the panel: gray level `l` gets 15 − l pulses, so a full
     /// update of the test pattern shows 15, 14, … 0 pulses from white.
     pub const CALIBRATION: Waveform = Waveform {
         pulses: [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+        lighten_pct: 100,
         ..Waveform::DEFAULT
     };
 
@@ -97,7 +107,8 @@ impl Default for Waveform {
 pub enum UpdateMode {
     /// Flash to clear ghosting, then draw all levels from white. Slow, clean.
     Full,
-    /// Only changed pixels, by the difference in pulses. Fast, builds up ghosting.
+    /// Only changed pixels, by the difference in pulses (lightening scaled
+    /// by [`Waveform::lighten_pct`]). Fast; some ghosting builds up.
     Partial,
     /// Black and white only (threshold at mid-gray), fewest frames. For map panning.
     Mono,
@@ -108,6 +119,9 @@ pub enum UpdateMode {
 pub struct UpdatePlan {
     pub mode: UpdateMode,
     pub waveform: Waveform,
+    /// Frames needed for the pixels that actually change, if known (see
+    /// [`fitted`](Self::fitted)); otherwise the worst case.
+    frames: Option<usize>,
 }
 
 /// Lookup table for one frame: index `old << 4 | new` (both 4-bit lumas) → [`Action`].
@@ -115,7 +129,50 @@ pub type FrameLut = [Action; 256];
 
 impl UpdatePlan {
     pub fn new(mode: UpdateMode, waveform: Waveform) -> Self {
-        Self { mode, waveform }
+        Self {
+            mode,
+            waveform,
+            frames: None,
+        }
+    }
+
+    /// Fits a partial update's length to the changes between `old` and
+    /// `new` (framebuffers): a partial update's frames go to the slowest
+    /// change actually present.
+    pub fn fitted(mut self, old: &[u8], new: &[u8]) -> Self {
+        if self.mode != UpdateMode::Partial {
+            return self;
+        }
+        let mut present = [false; 256];
+        for (&o, &n) in old.iter().zip(new) {
+            if o != n {
+                present[((o & 0x0f) << 4 | (n & 0x0f)) as usize] = true;
+                present[((o & 0xf0) | (n >> 4)) as usize] = true;
+            }
+        }
+        let frames = (0..256)
+            .filter(|&i| present[i])
+            .map(|i| self.partial_frames((i >> 4) as u8, (i & 0x0f) as u8))
+            .max()
+            .unwrap_or(0);
+        self.frames = Some(frames);
+        self
+    }
+
+    /// Frames a partial update needs to move a pixel from `old` to `new`.
+    fn partial_frames(&self, old: u8, new: u8) -> usize {
+        let p = &self.waveform.pulses;
+        let (from, to) = (p[old as usize] as usize, p[new as usize] as usize);
+        if to >= from {
+            to - from
+        } else {
+            self.lighten_pulses(from - to)
+        }
+    }
+
+    /// Lighten pulses for `darken` pulses' worth of change, rounded up.
+    fn lighten_pulses(&self, darken: usize) -> usize {
+        (darken * self.waveform.lighten_pct as usize).div_ceil(100)
     }
 
     /// Total frames this update takes.
@@ -123,7 +180,12 @@ impl UpdatePlan {
         let w = &self.waveform;
         match self.mode {
             UpdateMode::Full => 3 * w.clear_frames as usize + w.max_pulses() as usize,
-            UpdateMode::Partial => w.max_pulses() as usize,
+            UpdateMode::Partial => self.frames.unwrap_or_else(|| {
+                (0..256)
+                    .map(|i| self.partial_frames((i >> 4) as u8, (i & 0x0f) as u8))
+                    .max()
+                    .unwrap_or(0)
+            }),
             UpdateMode::Mono => w.mono_frames as usize,
         }
     }
@@ -154,11 +216,14 @@ impl UpdatePlan {
                 }
             }
             UpdateMode::Partial => {
-                let (from, to) = (w.pulses[old as usize] as i16, w.pulses[new as usize] as i16);
-                match to - from {
-                    0 => Action::Hold,
-                    d if d > 0 => pulse(frame, d as usize, Action::Darken),
-                    d => pulse(frame, (-d) as usize, Action::Lighten),
+                let (from, to) = (
+                    w.pulses[old as usize] as usize,
+                    w.pulses[new as usize] as usize,
+                );
+                if to >= from {
+                    pulse(frame, to - from, Action::Darken)
+                } else {
+                    pulse(frame, self.lighten_pulses(from - to), Action::Lighten)
                 }
             }
             UpdateMode::Mono => {
@@ -353,23 +418,66 @@ mod tests {
     }
 
     #[test]
-    fn partial_update_moves_by_difference() {
+    fn partial_update_darkens_by_difference_and_lightens_scaled() {
         let plan = UpdatePlan::new(UpdateMode::Partial, W);
         let total = |idx: usize, action| {
             (0..plan.frame_count())
                 .filter(|&f| plan.lut(f)[idx] == action)
                 .count()
         };
-        let black = W.pulses[0] as usize;
-        assert_eq!(total(0xf0, Action::Darken), black, "white → black");
-        assert_eq!(total(0x0f, Action::Lighten), black, "black → white");
-        let (from, to) = (W.pulses[10] as usize, W.pulses[2] as usize);
-        assert_eq!(total(0xa2, Action::Darken), to - from, "10 → 2");
+        let pulses = |l: usize| W.pulses[l] as usize;
+        let scaled = |d: usize| (d * W.lighten_pct as usize).div_ceil(100);
+        assert_eq!(total(0xf0, Action::Darken), pulses(0), "white → black");
+        assert_eq!(
+            total(0x0f, Action::Lighten),
+            scaled(pulses(0)),
+            "black → white"
+        );
+        assert_eq!(total(0x0f, Action::Darken), 0);
+        assert_eq!(
+            total(0xa2, Action::Darken),
+            pulses(2) - pulses(10),
+            "10 → 2"
+        );
+        assert_eq!(
+            total(0x2a, Action::Lighten),
+            scaled(pulses(2) - pulses(10)),
+            "2 → 10"
+        );
         assert_eq!(
             total(0x77, Action::Darken) + total(0x77, Action::Lighten),
             0,
             "unchanged"
         );
+        // Never longer than going from white to black.
+        assert_eq!(plan.frame_count(), W.max_pulses() as usize);
+        // The calibration waveform lightens by the plain difference.
+        let cal = UpdatePlan::new(UpdateMode::Partial, Waveform::CALIBRATION);
+        let lightened = (0..cal.frame_count())
+            .filter(|&f| cal.lut(f)[0x0a] == Action::Lighten)
+            .count();
+        assert_eq!(lightened, 10, "black (15) → level 10 (5): 10 pulses");
+    }
+
+    #[test]
+    fn fitted_partial_takes_only_the_frames_its_changes_need() {
+        let plan = UpdatePlan::new(UpdateMode::Partial, W);
+        let old = [0xffu8; 64];
+        let mut new = old;
+        assert_eq!(plan.fitted(&old, &new).frame_count(), 0, "no change");
+        new[3] = 0xf0; // one pixel white → black
+        assert_eq!(plan.fitted(&old, &new).frame_count(), W.pulses[0] as usize);
+        let back = plan.fitted(&new, &old);
+        assert_eq!(
+            back.frame_count(),
+            (W.pulses[0] as usize * W.lighten_pct as usize).div_ceil(100),
+            "black → white"
+        );
+        // The worst case covers any pair.
+        assert!(plan.frame_count() >= back.frame_count());
+        // Other modes are unaffected.
+        let full = UpdatePlan::new(UpdateMode::Full, W);
+        assert_eq!(full.fitted(&old, &new).frame_count(), full.frame_count());
     }
 
     #[test]

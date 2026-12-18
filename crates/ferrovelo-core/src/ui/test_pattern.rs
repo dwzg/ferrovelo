@@ -110,3 +110,64 @@ where
     .draw(target)?;
     Ok(())
 }
+
+/// Bars of the lighten calibration: two rows of 16, in landscape.
+fn lighten_bar(row: i32, i: i32) -> Rectangle {
+    let w = (960 - 40) / 16;
+    Rectangle::new(Point::new(20 + i * w, 70 + row * 240), Size::new(w as u32 - 4, 170))
+}
+
+/// Measures how far a lighten pulse moves a pixel, compared with a darken
+/// pulse. Shown with [`crate::epd::Waveform::CALIBRATION`] in two steps:
+///
+/// 1. `lightened == false`, full update: top row bar `D n` is white
+///    darkened by n pulses; the bottom row is black (15 pulses).
+/// 2. `lightened == true`, partial update: bottom bar `L n` lightens by n
+///    pulses from that black.
+///
+/// A bottom bar that matches top bar `D m` says n lighten pulses undo
+/// 15 − m darken pulses.
+pub fn draw_lighten_calibration<D>(target: &mut D, lightened: bool) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    target.clear(Gray4::WHITE)?;
+    let text = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
+    let centred = TextStyleBuilder::new()
+        .alignment(Alignment::Center)
+        .baseline(Baseline::Bottom)
+        .build();
+    Text::with_text_style(
+        "top: D n = n darken pulses from white   bottom: L n = n lighten pulses from black",
+        Point::new(480, 30),
+        text,
+        centred,
+    )
+    .draw(target)?;
+    for i in 0..16 {
+        // With the calibration waveform level l gets 15 - l pulses.
+        let darken = i as u8;
+        let top = lighten_bar(0, i);
+        top.into_styled(PrimitiveStyle::with_fill(Gray4::new(15 - darken)))
+            .draw(target)?;
+        let label = fmt_buf!(8, "D{}", darken);
+        Text::with_text_style(label.as_str(), top.top_left + Point::new(28, -4), text, centred)
+            .draw(target)?;
+
+        let bottom = lighten_bar(1, i);
+        // Black is 15 pulses; level n is reached from it by n lighten pulses.
+        let level = if lightened { i as u8 } else { 0 };
+        bottom
+            .into_styled(PrimitiveStyle::with_fill(Gray4::new(level)))
+            .draw(target)?;
+        let label = fmt_buf!(8, "L{}", i);
+        Text::with_text_style(
+            label.as_str(),
+            bottom.top_left + Point::new(28, -4),
+            text,
+            centred,
+        )
+        .draw(target)?;
+    }
+    Ok(())
+}
