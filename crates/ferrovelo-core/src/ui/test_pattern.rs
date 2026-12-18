@@ -114,7 +114,10 @@ where
 /// Bars of the lighten calibration: two rows of 16, in landscape.
 fn lighten_bar(row: i32, i: i32) -> Rectangle {
     let w = (960 - 40) / 16;
-    Rectangle::new(Point::new(20 + i * w, 70 + row * 240), Size::new(w as u32 - 4, 170))
+    Rectangle::new(
+        Point::new(20 + i * w, 70 + row * 240),
+        Size::new(w as u32 - 4, 170),
+    )
 }
 
 /// Measures how far a lighten pulse moves a pixel, compared with a darken
@@ -151,8 +154,13 @@ where
         top.into_styled(PrimitiveStyle::with_fill(Gray4::new(15 - darken)))
             .draw(target)?;
         let label = fmt_buf!(8, "D{}", darken);
-        Text::with_text_style(label.as_str(), top.top_left + Point::new(28, -4), text, centred)
-            .draw(target)?;
+        Text::with_text_style(
+            label.as_str(),
+            top.top_left + Point::new(28, -4),
+            text,
+            centred,
+        )
+        .draw(target)?;
 
         let bottom = lighten_bar(1, i);
         // Black is 15 pulses; level n is reached from it by n lighten pulses.
