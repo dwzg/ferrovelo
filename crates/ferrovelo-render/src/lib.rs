@@ -6,13 +6,14 @@
 extern crate alloc;
 
 pub mod fill;
+mod stroke;
 pub mod style;
 pub mod viewport;
 
 use alloc::vec::Vec;
 use embedded_graphics::pixelcolor::Gray4;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{Circle, Line, PrimitiveStyle, Rectangle};
+use embedded_graphics::primitives::{Circle, PrimitiveStyle, Rectangle};
 use ferrovelo_map::TileId;
 use ferrovelo_map::class::{Class, Kind};
 use ferrovelo_map::feature::{Feature, TileReader};
@@ -46,6 +47,9 @@ pub struct RenderStats {
     pub tiles: u32,
     pub features: u32,
     pub decode_errors: u32,
+    /// Time per pass (areas, casings, lines, points with the route) in the
+    /// clock's units, if a clock was set with [`Renderer::set_clock`].
+    pub pass_time: [u32; 4],
 }
 
 /// Reusable state for rendering (scratch buffers).
@@ -53,6 +57,7 @@ pub struct RenderStats {
 pub struct Renderer {
     filler: Filler,
     points: Vec<(f32, f32)>,
+    clock: Option<fn() -> u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,6 +71,17 @@ enum Pass {
 impl Renderer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A clock for timing the passes ([`RenderStats::pass_time`]).
+    pub fn set_clock(&mut self, clock: fn() -> u32) {
+        self.clock = Some(clock);
+    }
+
+    /// Fill areas with vertical spans: much faster when the target's memory
+    /// runs down the screen (a portrait view of the landscape panel).
+    pub fn set_column_spans(&mut self, columns: bool) {
+        self.filler.set_columns(columns);
     }
 
     /// Draws the map for `view`. Only pixels inside `view.area` are touched.
@@ -104,7 +120,12 @@ impl Renderer {
 
         // Draw pass by pass across all tiles, so a road in one tile is never
         // covered by an area from the next.
-        for pass in [Pass::Areas, Pass::Casings, Pass::Lines, Pass::Points] {
+        let now = || self.clock.map_or(0, |c| c());
+        let mut started = now();
+        for (n, pass) in [Pass::Areas, Pass::Casings, Pass::Lines, Pass::Points]
+            .into_iter()
+            .enumerate()
+        {
             if pass == Pass::Points && route.len() >= 2 {
                 self.draw_route(&mut clipped, view, route, width_scale)?;
             }
@@ -127,6 +148,9 @@ impl Renderer {
                 });
                 result?;
             }
+            let t = self.clock.map_or(0, |c| c());
+            stats.pass_time[n] = t.wrapping_sub(started);
+            started = t;
         }
         Ok(stats)
     }
@@ -158,7 +182,7 @@ impl Renderer {
             match (pass, kind) {
                 (Pass::Areas, Kind::Area) => self.draw_area(target, clip, &feature, t)?,
                 (Pass::Casings | Pass::Lines, Kind::Line) => {
-                    self.draw_line(target, &feature, t, pass, width_scale)?
+                    self.draw_line(target, clip, &feature, t, pass, width_scale)?
                 }
                 (Pass::Points, Kind::Point) => draw_point(target, &feature, t, width_scale)?,
                 _ => continue,
@@ -188,9 +212,7 @@ impl Renderer {
         let tl = view.area.top_left;
         let (lo_x, lo_y) = (tl.x as f64 - margin, tl.y as f64 - margin);
         let (hi_x, hi_y) = (lo_x + 3.0 * margin, lo_y + 3.0 * margin);
-        let width = (style::ROUTE_WIDTH * scale).max(4.0);
-        let outer = PrimitiveStyle::with_stroke(Gray4::WHITE, libm::roundf(width + 4.0) as u32);
-        let inner = PrimitiveStyle::with_stroke(style::ROUTE, libm::roundf(width) as u32);
+        let width = libm::roundf((style::ROUTE_WIDTH * scale).max(4.0));
         self.points.clear();
         let mut runs: Vec<(usize, usize)> = Vec::new();
         let mut run_start = None;
@@ -210,9 +232,16 @@ impl Renderer {
             runs.push((s, self.points.len()));
         }
         // White halo first, then the route, so it stands out over dark areas too.
-        for style in [outer, inner] {
+        for (color, w) in [(Gray4::WHITE, width + 4.0), (style::ROUTE, width)] {
             for &(a, b) in &runs {
-                stroke_polyline(target, &self.points[a..b], style)?;
+                stroke::polyline(
+                    target,
+                    &mut self.filler,
+                    &view.area,
+                    &self.points[a..b],
+                    w,
+                    color,
+                )?;
             }
         }
         Ok(())
@@ -248,6 +277,7 @@ impl Renderer {
     fn draw_line<D>(
         &mut self,
         target: &mut D,
+        clip: &Rectangle,
         f: &Feature,
         t: &Affine,
         pass: Pass,
@@ -275,7 +305,7 @@ impl Renderer {
         if pass == Pass::Lines && s.casing.is_some() && inner < 2.0 {
             return Ok(());
         }
-        let stroke = PrimitiveStyle::with_stroke(color, libm::roundf(width).max(1.0) as u32);
+        let width = libm::roundf(width).max(1.0);
         let mut parts = f.parts();
         while let Some(Ok(points)) = parts.next_part() {
             self.points.clear();
@@ -285,11 +315,18 @@ impl Renderer {
                     .map(|(x, y)| t.apply(x as f32, y as f32)),
             );
             match dash {
-                None => stroke_polyline(target, &self.points, stroke)?,
+                _ if width <= stroke::NARROW => {
+                    stroke::narrow(target, clip, &self.points, width, color, dash)?
+                }
+                None => {
+                    stroke::polyline(target, &mut self.filler, clip, &self.points, width, color)?
+                }
                 Some((on, off)) => dash_polyline(
                     target,
+                    &mut self.filler,
+                    clip,
                     &self.points,
-                    stroke,
+                    (width, color),
                     on * scale.max(0.5),
                     off * scale.max(0.5),
                 )?,
@@ -303,33 +340,12 @@ fn to_point(p: (f32, f32)) -> Point {
     Point::new(libm::roundf(p.0) as i32, libm::roundf(p.1) as i32)
 }
 
-fn stroke_polyline<D>(
-    target: &mut D,
-    points: &[(f32, f32)],
-    style: PrimitiveStyle<Gray4>,
-) -> Result<(), D::Error>
-where
-    D: DrawTarget<Color = Gray4>,
-{
-    for w in points.windows(2) {
-        let (a, b) = (to_point(w[0]), to_point(w[1]));
-        Line::new(a, b).into_styled(style).draw(target)?;
-        // Round joins: a dot at each vertex hides the gaps between thick segments.
-        if style.stroke_width > 2 {
-            Circle::with_center(b, style.stroke_width)
-                .into_styled(PrimitiveStyle::with_fill(
-                    style.stroke_color.unwrap_or(Gray4::BLACK),
-                ))
-                .draw(target)?;
-        }
-    }
-    Ok(())
-}
-
 fn dash_polyline<D>(
     target: &mut D,
+    filler: &mut Filler,
+    clip: &Rectangle,
     points: &[(f32, f32)],
-    style: PrimitiveStyle<Gray4>,
+    (width, color): (f32, Gray4),
     on: f32,
     off: f32,
 ) -> Result<(), D::Error>
@@ -350,9 +366,7 @@ where
             let step = if in_on { on - phase } else { period - phase }.min(len - d);
             if in_on {
                 let p = |t: f32| (a.0 + (b.0 - a.0) * t / len, a.1 + (b.1 - a.1) * t / len);
-                Line::new(to_point(p(d)), to_point(p(d + step)))
-                    .into_styled(style)
-                    .draw(target)?;
+                stroke::segment(target, filler, clip, p(d), p(d + step), width, color)?;
             }
             d += step;
             phase = (phase + step) % period;

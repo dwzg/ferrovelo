@@ -25,11 +25,24 @@ pub struct Filler {
     edges: Vec<Edge>,
     active: Vec<Edge>,
     xs: Vec<f32>,
+    /// Scan columns instead of rows: the spans are vertical.
+    columns: bool,
 }
 
 impl Filler {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Makes the spans vertical (from the next polygon on). Faster on a
+    /// target whose memory runs down the screen, such as a portrait view
+    /// of a landscape panel. The pixels covered are the same.
+    pub fn set_columns(&mut self, columns: bool) {
+        self.columns = columns;
+    }
+
+    pub fn columns(&self) -> bool {
+        self.columns
     }
 
     /// Starts a new polygon.
@@ -49,6 +62,12 @@ impl Filler {
     }
 
     fn add_edge(&mut self, a: (f32, f32), b: (f32, f32)) {
+        // In column mode everything below runs on transposed coordinates.
+        let (a, b) = if self.columns {
+            ((a.1, a.0), (b.1, b.0))
+        } else {
+            (a, b)
+        };
         let (top, bottom) = if a.1 <= b.1 { (a, b) } else { (b, a) };
         // Scanlines whose centre lies in [top.y, bottom.y).
         let y0 = libm::ceilf(top.1 - 0.5) as i32;
@@ -74,6 +93,14 @@ impl Filler {
         if self.edges.is_empty() {
             return Ok(());
         }
+        let clip = &if self.columns {
+            Rectangle::new(
+                Point::new(clip.top_left.y, clip.top_left.x),
+                Size::new(clip.size.height, clip.size.width),
+            )
+        } else {
+            *clip
+        };
         let clip_y0 = clip.top_left.y;
         let clip_y1 = clip_y0 + clip.size.height as i32;
         let clip_x0 = clip.top_left.x;
@@ -114,10 +141,13 @@ impl Filler {
                 let x0 = (libm::ceilf(left - 0.5) as i32).max(clip_x0);
                 let x1 = (libm::ceilf(right - 0.5) as i32).min(clip_x1);
                 if x1 > x0 {
-                    target.fill_solid(
-                        &Rectangle::new(Point::new(x0, y), Size::new((x1 - x0) as u32, 1)),
-                        color,
-                    )?;
+                    let len = (x1 - x0) as u32;
+                    let span = if self.columns {
+                        Rectangle::new(Point::new(y, x0), Size::new(1, len))
+                    } else {
+                        Rectangle::new(Point::new(x0, y), Size::new(len, 1))
+                    };
+                    target.fill_solid(&span, color)?;
                 }
             }
             for e in &mut self.active {
@@ -203,5 +233,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(count_set(&d), 20);
+    }
+
+    #[test]
+    fn columns_cover_the_same_pixels_as_rows() {
+        // Off-grid coordinates, so no pixel centre lies exactly on an edge.
+        let rings: [&[(f32, f32)]; 3] = [
+            &[(3.3, 2.1), (50.7, 9.4), (21.2, 61.9)],
+            &[
+                (-9.1, 4.2),
+                (70.3, 30.7),
+                (31.4, 40.2),
+                (12.6, 70.9),
+                (5.1, 33.3),
+            ],
+            &[
+                (10.2, 10.3),
+                (40.6, 12.7),
+                (44.1, 50.2),
+                (8.7, 47.3),
+                (30.1, 30.9),
+            ],
+        ];
+        let clip = Rectangle::new(Point::new(2, 5), Size::new(55, 50));
+        for ring in rings {
+            let mut by = [display(), display()];
+            for (columns, d) in [false, true].into_iter().zip(&mut by) {
+                let mut f = Filler::new();
+                f.set_columns(columns);
+                f.begin();
+                f.add_ring(ring.iter().copied());
+                f.add_ring([(20.3, 20.2), (25.7, 20.6), (24.9, 26.1)]);
+                f.fill(d, &clip, Gray4::BLACK).unwrap();
+            }
+            assert!(count_set(&by[0]) > 100);
+            for y in 0..64 {
+                for x in 0..64 {
+                    let p = Point::new(x, y);
+                    assert_eq!(by[0].get_pixel(p), by[1].get_pixel(p), "{p:?} in {ring:?}");
+                }
+            }
+        }
     }
 }

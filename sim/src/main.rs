@@ -82,6 +82,11 @@ fn main() -> anyhow::Result<()> {
         None => None,
     };
     let mut renderer = Renderer::new();
+    // Portrait views run down the panel's memory: fill with vertical spans.
+    renderer.set_column_spans(matches!(
+        rotation,
+        Rotation::Portrait | Rotation::PortraitFlipped
+    ));
     let mut center = World::from_degrees(args.lat, args.lon);
     let mut bearing = args.bearing;
     let mut nav = None;

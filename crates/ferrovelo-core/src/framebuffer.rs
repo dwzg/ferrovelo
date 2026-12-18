@@ -6,6 +6,7 @@
 
 use embedded_graphics::pixelcolor::{Gray4, GrayColor};
 use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::Rectangle;
 
 /// Native panel width in pixels.
 pub const WIDTH: u32 = 960;
@@ -127,6 +128,43 @@ impl DrawTarget for Framebuffer<'_> {
         Ok(())
     }
 
+    fn fill_solid(&mut self, area: &Rectangle, color: Self::Color) -> Result<(), Self::Error> {
+        let area = area.intersection(&self.bounding_box());
+        let Some(bottom_right) = area.bottom_right() else {
+            return Ok(());
+        };
+        // The rectangle in native coordinates: any rotation maps it to a
+        // rectangle, whose rows are contiguous in the buffer.
+        let a = self
+            .rotation
+            .to_native(area.top_left.x as u32, area.top_left.y as u32);
+        let b = self
+            .rotation
+            .to_native(bottom_right.x as u32, bottom_right.y as u32);
+        let (x0, x1) = (a.0.min(b.0) as usize, a.0.max(b.0) as usize + 1);
+        let (y0, y1) = (a.1.min(b.1) as usize, a.1.max(b.1) as usize + 1);
+        let luma = color.luma();
+        let both = luma | (luma << 4);
+        let row_bytes = WIDTH as usize / 2;
+        for y in y0..y1 {
+            let row = &mut self.buf[y * row_bytes..(y + 1) * row_bytes];
+            let (mut x, end) = (x0, x1);
+            if x % 2 == 1 {
+                row[x / 2] = (row[x / 2] & 0x0f) | (luma << 4);
+                x += 1;
+            }
+            let full_end = end & !1;
+            if full_end > x {
+                row[x / 2..full_end / 2].fill(both);
+                x = full_end;
+            }
+            if x < end {
+                row[x / 2] = (row[x / 2] & 0xf0) | luma;
+            }
+        }
+        Ok(())
+    }
+
     fn clear(&mut self, color: Self::Color) -> Result<(), Self::Error> {
         let luma = color.luma();
         self.buf.fill(luma | (luma << 4));
@@ -136,6 +174,8 @@ impl DrawTarget for Framebuffer<'_> {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
 
     fn with_fb(rotation: Rotation, f: impl FnOnce(&mut Framebuffer)) {
@@ -171,6 +211,38 @@ mod tests {
                 ],
                 "{rotation:?}"
             );
+        }
+    }
+
+    #[test]
+    fn fill_solid_matches_pixel_by_pixel() {
+        let rects = [
+            Rectangle::new(Point::new(0, 0), Size::new(1, 1)),
+            Rectangle::new(Point::new(3, 5), Size::new(17, 1)),
+            Rectangle::new(Point::new(4, 5), Size::new(1, 17)),
+            Rectangle::new(Point::new(7, 9), Size::new(30, 21)),
+            Rectangle::new(Point::new(-10, -4), Size::new(31, 40)),
+            Rectangle::new(Point::new(500, 900), Size::new(500, 500)),
+            Rectangle::new(Point::new(2000, 2000), Size::new(5, 5)),
+        ];
+        for rotation in [
+            Rotation::Landscape,
+            Rotation::Portrait,
+            Rotation::LandscapeFlipped,
+            Rotation::PortraitFlipped,
+        ] {
+            for (n, rect) in rects.iter().enumerate() {
+                let color = Gray4::new(3 + n as u8);
+                let mut fast = std::vec![0x5au8; BUFFER_LEN];
+                let mut slow = fast.clone();
+                Framebuffer::new(&mut fast, rotation)
+                    .fill_solid(rect, color)
+                    .unwrap();
+                Framebuffer::new(&mut slow, rotation)
+                    .draw_iter(rect.points().map(|p| Pixel(p, color)))
+                    .unwrap();
+                assert!(fast == slow, "{rotation:?} {rect:?}");
+            }
         }
     }
 

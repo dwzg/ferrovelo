@@ -213,6 +213,10 @@ async fn main(_spawner: Spawner) -> ! {
         }
     };
     let mut renderer = Renderer::new();
+    // The ride screen is portrait, so screen columns are rows in the
+    // panel's memory: area fills write whole runs of bytes.
+    renderer.set_column_spans(true);
+    renderer.set_clock(|| esp_hal::time::Instant::now().duration_since_epoch().as_micros() as u32);
 
     match panel.temperature() {
         Ok(t) => info!("panel temperature {t} °C"),
@@ -320,8 +324,10 @@ async fn main(_spawner: Spawner) -> ! {
                 );
                 let t = esp_hal::time::Instant::now();
                 let stats = renderer.render_with_route(fb, &view, store, &route_world)?;
+                let [areas, casings, lines, points] = stats.pass_time.map(|us| us / 1000);
                 info!(
-                    "map: {} tiles, {} features in {} ms",
+                    "map: {} tiles, {} features in {} ms (areas {areas}, casings {casings}, \
+                     lines {lines}, points+route {points})",
                     stats.tiles,
                     stats.features,
                     t.elapsed().as_millis()
