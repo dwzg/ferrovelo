@@ -21,7 +21,7 @@ use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
 use esp_hal::dma_tx_buffer;
-use esp_hal::gpio::{Level, Output, OutputConfig};
+use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c};
 use esp_hal::interrupt::Priority;
 use esp_hal::lcd_cam::{LcdCam, lcd::i8080::I8080};
@@ -39,12 +39,14 @@ use ferrovelo_core::record::{Log, MOVING_MPS, Recorder, Sample};
 use ferrovelo_core::sensors::Paired;
 use ferrovelo_core::time::Zone;
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
+use ferrovelo_core::ui::sleep::{self, RideSummary, SleepScreen};
 use ferrovelo_core::ui::test_pattern;
 use ferrovelo_drivers::bq27220::Bq27220;
 use ferrovelo_drivers::pca9535::Pca9535;
 use ferrovelo_drivers::tps65185::Tps65185;
 use ferrovelo_firmware::board::{expander, i2c_addr};
 use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
+use ferrovelo_firmware::power;
 use ferrovelo_firmware::ride::RideFiles;
 use ferrovelo_firmware::storage::{self, MapStore};
 use ferrovelo_firmware::{gnss, sensors};
@@ -84,6 +86,8 @@ const REDRAW_SECS: u32 = 5;
 const ZONE: Zone = Zone::CET;
 /// Standing still, the map stays put until the position moves this far (m).
 const ANCHOR_M: f32 = 10.0;
+/// Without movement for this long on the battery, the board sleeps (s).
+const AUTO_SLEEP_SECS: u32 = 30 * 60;
 /// The paired sensors, in the card's root directory.
 const SENSORS_FILE: &str = "SENSORS.TXT";
 /// Seconds between fuel gauge readings.
@@ -320,6 +324,12 @@ async fn main(spawner: Spawner) -> ! {
     let mut ride: Option<RideFiles> = None;
     let demo_start = esp_hal::time::Instant::now();
     let mut last_view: Option<(LatLon, f64)> = None;
+    // BOOT: held to go to sleep (and pressed to wake, see `power`). Armed
+    // only once seen released, so the wake press does not count.
+    let boot_button = Input::new(p.GPIO0, InputConfig::default().with_pull(Pull::Up));
+    let mut button_armed = false;
+    let mut button_ticks = 0u32;
+    let mut last_moving = 0u32;
     let mut last_drawn = None;
     loop {
         Timer::after(Duration::from_secs(1)).await;
@@ -426,6 +436,44 @@ async fn main(spawner: Spawner) -> ! {
         // A wheel sensor measures speed better than GNSS, above all slowly.
         if let Some(v) = data.sensors.and_then(|r| r.speed_mps) {
             data.speed_dkmh = (v * 36.0) as u16;
+        }
+        // Sleep: BOOT held for two ticks, or no movement for a long time
+        // while running on the battery (not on the desk on USB).
+        if boot_button.is_high() {
+            button_armed = true;
+            button_ticks = 0;
+        } else if button_armed {
+            button_ticks += 1;
+        }
+        if data.speed_dkmh > 0 {
+            last_moving = ticks;
+        }
+        let on_battery = battery.is_some_and(|b| b.average_ma < 0);
+        let idle = on_battery && ticks - last_moving >= AUTO_SLEEP_SECS;
+        if button_ticks >= 2 || idle {
+            info!("going to sleep ({})", if idle { "idle" } else { "button" });
+            let summary = ride.as_mut().map(|r| {
+                let stats = recorder.stats();
+                if let Some(store) = maps.as_ref() {
+                    r.flush(store, stats);
+                }
+                RideSummary {
+                    distance_m: stats.distance_m as u32,
+                    moving_time_s: stats.moving_s,
+                    ascent_m: stats.ascent_m as u32,
+                }
+            });
+            sleep::draw(
+                &mut Framebuffer::new(&mut next, Rotation::Portrait),
+                &SleepScreen {
+                    battery_pct: data.battery_pct,
+                    ride: summary,
+                },
+            )
+            .unwrap();
+            show(&mut panel, &mut shown, &next, UpdateMode::Full, waveform);
+            let _ = panel.expander().set(expander::GNSS_LORA_EN, false);
+            power::deep_sleep(boot_button, p.LPWR);
         }
         ticks += 1;
         if !ticks.is_multiple_of(REDRAW_SECS) {

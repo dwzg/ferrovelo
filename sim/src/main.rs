@@ -15,7 +15,7 @@ use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::geo::LatLon;
 use ferrovelo_core::sensors::Readings;
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
-use ferrovelo_core::ui::test_pattern;
+use ferrovelo_core::ui::{sleep, test_pattern};
 use ferrovelo_nav::{Route, Tracker};
 use ferrovelo_render::Renderer;
 use ferrovelo_render::viewport::{Viewport, World};
@@ -70,6 +70,8 @@ enum Screen {
     Map,
     /// Panel bring-up pattern, always in native landscape orientation.
     TestPattern,
+    /// What the panel shows while the board sleeps.
+    Sleep,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -171,6 +173,17 @@ fn main() -> anyhow::Result<()> {
             render_map(&mut fb, area)
         }
         Screen::TestPattern => test_pattern::draw(&mut fb),
+        Screen::Sleep => sleep::draw(
+            &mut fb,
+            &sleep::SleepScreen {
+                battery_pct: 64,
+                ride: Some(sleep::RideSummary {
+                    distance_m: 42_195,
+                    moving_time_s: 5_430,
+                    ascent_m: 512,
+                }),
+            },
+        ),
     }
     .expect("framebuffer drawing is infallible");
     eprintln!(

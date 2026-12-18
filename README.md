@@ -108,6 +108,12 @@ speed replaces the GNSS speed on screen. Without a sensor at hand,
 `tools/fake-sensor.py` makes a Linux laptop (BlueZ) act as a heart-rate
 strap and power meter.
 
+To switch the board off, hold BOOT for about two seconds: it finishes the
+ride files, leaves a sleep screen with the last ride on the panel and goes
+into deep sleep; pressing BOOT wakes it. On the battery it also sleeps
+after 30 minutes without moving. (While it sleeps, flashing needs the
+bootloader: hold BOOT, press RST.)
+
 Firmware (needs [`espup`](https://github.com/esp-rs/espup) and
 [`espflash`](https://github.com/esp-rs/espflash)):
 
@@ -129,8 +135,8 @@ cargo run --release                   # builds, flashes and opens the monitor
 5. **Navigation:** GPX routes, map matching, off-route detection, turn cues
    (done in the simulator); next: rerouting to rejoin, elevation profile.
 6. **Recording and sensors:** GPX ride logs, BLE heart-rate, power and
-   cadence sensors (remembered on the card), FIT files, battery level
-   (done); next: sleep and power button.
+   cadence sensors (remembered on the card), FIT files, battery level,
+   sleep (done).
 7. **Group rides:** riders' positions over LoRa (SX1262) in GPS-timed slots,
    encrypted with a group key; riders shown on the map, regroup and SOS messages.
 

@@ -3,6 +3,7 @@
 pub mod nav;
 pub mod ride;
 pub mod segment;
+pub mod sleep;
 pub mod test_pattern;
 
 /// A fixed-capacity string for formatting values without an allocator.

@@ -8,6 +8,7 @@ pub mod board;
 pub mod display;
 pub mod encoder;
 pub mod gnss;
+pub mod power;
 pub mod probe;
 pub mod ride;
 pub mod sensors;
