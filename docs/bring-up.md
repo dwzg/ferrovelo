@@ -35,8 +35,8 @@ Board: T5 E-Paper S3 Pro with the L76K GNSS module.
   but a frame still takes ~42 ms instead of the panel's ~12 ms.
 - **Grays.** With ~42 ms frames, one pulse is a coarse step: levels 0–4 all
   come out near black, 14 and 15 nearly the same white, 5–13 step well.
-  Shorter frames (encoding on the second core) come first, then the pulse
-  table gets calibrated against the test pattern (`BOOT_TEST_PATTERN`).
+  Frames are 24 ms now (see below); the pulse table is calibrated against
+  the calibration screen (`TEST_PATTERN_SECS` and `CALIBRATE` in `main.rs`).
 - **Panel temperature** needs INT2.EOC to detect a finished conversion;
   TMST1.CONV_END also reads 1 before a conversion starts.
 - **SD card.** Some cards carry a wrong CRC7 inside the CSD register, which
@@ -44,6 +44,29 @@ Board: T5 E-Paper S3 Pro with the L76K GNSS module.
   not need the size.
 - **GNSS** overflowed its UART FIFO while the display update busy-waits; it
   runs on an interrupt-mode executor now.
+
+### Frame timing
+
+A pixel keeps the voltage its row was given until the next frame rewrites
+that row. So every pulse lasts one frame period, and grays are only
+repeatable if every frame, and every row within it, keeps the same pace:
+
+- rows start in fixed slots, `Waveform::row_period_us` (40 µs) apart, so a
+  frame is 21.6 ms, and frames start every 24.1 ms (2.5 ms for the gate
+  start pulse and preparing the next frame);
+- after the last frame an all-hold frame ends the last pulse on time;
+- each update logs how far rows fell behind their slots (normally under
+  0.2 ms, from interrupts) and warns above 2 % of the frame period.
+
+Rows are encoded on both cores (`ferrovelo_core::epd::pipeline`): the
+second core fills a small ring of encoded rows, and the driving core helps
+while it would otherwise wait. Frames that act the same on every pixel
+(the clear flash) are not encoded at all, rows that did not change are not
+read in partial updates, and frames whose action depends only on the new
+image read only that. Measured driving costs per row: 2 µs for pins, 6 µs
+for the HAL's DMA start, 12 µs for the bus transfer. The slowest frame, a
+partial update changing every row, needs ~37 µs per row: PSRAM reads of
+both images are the limit.
 
 ### Watching the pins
 

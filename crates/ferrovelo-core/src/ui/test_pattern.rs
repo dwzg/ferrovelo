@@ -21,6 +21,15 @@ pub fn draw<D>(target: &mut D) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
 {
+    draw_labelled(target, &core::array::from_fn(|i| i as u8))
+}
+
+/// The pattern with each gray bar (black to white) labelled by `labels`,
+/// such as the pulse counts of a calibration waveform.
+pub fn draw_labelled<D>(target: &mut D, labels: &[u8; 16]) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
     target.clear(Gray4::WHITE)?;
     let area = target.bounding_box();
     let (w, h) = (area.size.width as i32, area.size.height as i32);
@@ -62,7 +71,7 @@ where
         )
         .into_styled(PrimitiveStyle::with_fill(Gray4::new(level)))
         .draw(target)?;
-        let label = fmt_buf!(4, "{level}");
+        let label = fmt_buf!(4, "{}", labels[level as usize]);
         let color = if level < 8 {
             Gray4::WHITE
         } else {

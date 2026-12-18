@@ -1,3 +1,6 @@
 # Keep user/runtime configuration values in this file.
 [env]
 ESP_LOG="info"
+# Panel frames stream both framebuffers from PSRAM: longer cache lines
+# make those sequential reads faster.
+ESP_HAL_CONFIG_DATA_CACHE_LINE_SIZE="64B"

@@ -11,6 +11,8 @@
 
 use crate::framebuffer::{HEIGHT, WIDTH};
 
+pub mod pipeline;
+
 /// Bytes per framebuffer row (4 bits per pixel).
 pub const FB_ROW_BYTES: usize = (WIDTH / 2) as usize;
 /// Bytes per row on the panel's 8-bit bus (2 bits per pixel).
@@ -43,9 +45,14 @@ pub struct Waveform {
     pub clear_frames: u8,
     /// Frames for the fast black/white mode.
     pub mono_frames: u8,
-    /// Gate on-time per row in microseconds; the panel drives a row while its
-    /// gate is on, so this scales the effect of each frame.
+    /// Minimum gate on-time per row in microseconds, while the row's
+    /// pixels charge to the source voltage.
     pub row_time_us: u16,
+    /// Time from one row to the next in microseconds. A pixel keeps its
+    /// voltage until the next frame rewrites its row, so every pulse lasts
+    /// one frame period: `ROWS` × this, plus the driver's short gap between
+    /// frames. The pulse counts are calibrated for it.
+    pub row_period_us: u16,
 }
 
 impl Waveform {
@@ -53,9 +60,17 @@ impl Waveform {
     /// which is not linear in perceived gray; calibrate on the device.
     pub const DEFAULT: Waveform = Waveform {
         pulses: [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
-        clear_frames: 8,
-        mono_frames: 6,
+        clear_frames: 14,
+        mono_frames: 10,
         row_time_us: 12,
+        row_period_us: 40,
+    };
+
+    /// For measuring the panel: gray level `l` gets 2 × (15 − l) pulses, so
+    /// a full update of the test pattern shows 0, 2, … 30 pulses from white.
+    pub const CALIBRATION: Waveform = Waveform {
+        pulses: [30, 28, 26, 24, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0],
+        ..Waveform::DEFAULT
     };
 
     /// The deepest pulse count, i.e. frames to reach black from white.
@@ -228,6 +243,20 @@ pub fn encode_row_pairs(old: &[u8], new: &[u8], lut: &PairLut, out: &mut [u8]) {
         let a = t[((o[0] as usize) << 8) | n[0] as usize];
         let b = t[((o[1] as usize) << 8) | n[1] as usize];
         *byte = (a << 4) | b;
+    }
+}
+
+/// Same result as [`encode_row_pairs`] for a table built from a LUT that
+/// ignores the old value (see [`pipeline::ignores_old`]): reads only the
+/// new image, half the memory traffic.
+pub fn encode_row_new_only(new: &[u8], lut: &PairLut, out: &mut [u8]) {
+    debug_assert_eq!(new.len(), FB_ROW_BYTES);
+    debug_assert_eq!(out.len(), BUS_ROW_BYTES);
+    let (new, _) = new.as_chunks::<2>();
+    // Entries for old byte 0: the first 256.
+    let t = &lut.0[..256];
+    for (n, byte) in new.iter().zip(out.iter_mut()) {
+        *byte = (t[n[0] as usize] << 4) | t[n[1] as usize];
     }
 }
 

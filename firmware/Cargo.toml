@@ -12,6 +12,7 @@ path = "./src/bin/main.rs"
 
 [dependencies]
 esp-hal = { version = "~1.2.2", features = ["esp32s3", "log-04", "unstable"] }
+xtensa-lx = "0.13"
 
 esp-rtos = { version = "0.4.0", features = [
   "embassy",

@@ -1088,6 +1088,7 @@ dependencies = [
  "ferrovelo-render",
  "log",
  "static_cell",
+ "xtensa-lx",
 ]
 
 [[package]]

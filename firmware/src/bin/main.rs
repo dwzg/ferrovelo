@@ -61,8 +61,12 @@ const PARTIALS_PER_FULL: u32 = 20;
 const MAP_ZOOM: f64 = 15.0;
 /// Below this speed (m/s) the GNSS course is unreliable.
 const MIN_SPEED_FOR_COURSE: f32 = 1.5;
-/// Show the panel test pattern for 15 s at boot (gray calibration).
-const BOOT_TEST_PATTERN: bool = false;
+/// Show the test pattern for this many seconds after boot.
+const TEST_PATTERN_SECS: Option<u64> = None;
+/// Show the pattern with the calibration waveform: its gray bars get
+/// 30, 28, … 0 pulses from white, labelled with the counts. A photo of it
+/// is what the pulse table in `Waveform::DEFAULT` is fitted to.
+const CALIBRATE: bool = false;
 /// Capture the panel control lines during the first update (bring-up).
 const PROBE: bool = false;
 /// Seconds between screen updates.
@@ -226,12 +230,21 @@ async fn main(_spawner: Spawner) -> ! {
         ferrovelo_firmware::probe::watch(&[4, 5, 6, 7, 8, 15, 16, 17, 18, 41, 42, 45, 48]);
         ferrovelo_firmware::probe::start(p.CPU_CTRL, Vec::leak(vec![(0, 0); 60_000]));
         panel.probe_next_update();
+    } else {
+        ferrovelo_firmware::encoder::start_worker(p.CPU_CTRL);
     }
 
-    if BOOT_TEST_PATTERN {
-        test_pattern::draw(&mut Framebuffer::new(&mut next, Rotation::Landscape)).unwrap();
-        show(&mut panel, &mut shown, &next, UpdateMode::Full, waveform);
-        Timer::after(Duration::from_secs(15)).await;
+    if let Some(secs) = TEST_PATTERN_SECS {
+        let fb = &mut Framebuffer::new(&mut next, Rotation::Landscape);
+        let pattern = if CALIBRATE {
+            test_pattern::draw_labelled(fb, &Waveform::CALIBRATION.pulses).unwrap();
+            Waveform::CALIBRATION
+        } else {
+            test_pattern::draw(fb).unwrap();
+            waveform
+        };
+        show(&mut panel, &mut shown, &next, UpdateMode::Full, pattern);
+        Timer::after(Duration::from_secs(secs)).await;
     }
 
     let mut data = RideData {

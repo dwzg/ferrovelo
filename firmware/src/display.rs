@@ -15,6 +15,7 @@
 //! The next row is shifted in by DMA while the current one is being driven.
 //! The row after that is encoded meanwhile.
 
+use core::ptr::NonNull;
 use embedded_hal::i2c::I2c;
 use esp_hal::Blocking;
 use esp_hal::delay::Delay;
@@ -22,8 +23,10 @@ use esp_hal::dma::{DmaError, DmaTxBuf};
 use esp_hal::gpio::Output;
 use esp_hal::lcd_cam::lcd::i8080::{Command, Config as BusConfig, I8080};
 use esp_hal::time::{Duration, Instant, Rate};
+
+use ferrovelo_core::epd::pipeline::{Frame, changed_rows, holds_unchanged, ignores_old, uniform};
 use ferrovelo_core::epd::{
-    BUS_ROW_BYTES, FB_ROW_BYTES, FrameLut, PairLut, ROWS, UpdatePlan, encode_row_pairs,
+    Action, BUS_ROW_BYTES, FrameLut, PairLut, ROWS, UpdatePlan, uniform_byte,
 };
 use ferrovelo_core::framebuffer::BUFFER_LEN;
 use ferrovelo_drivers::pca9535::Pca9535;
@@ -31,12 +34,16 @@ use ferrovelo_drivers::tps65185::{self, Tps65185, enable};
 use log::{debug, info, warn};
 
 use crate::board::expander;
+use crate::encoder::PIPELINE;
 
 /// Source clock (XCL). The panel allows a cycle time of at least 16.67 ns.
 /// 20 MHz is the datasheet's typical 50 ns.
 pub const BUS_CLOCK: Rate = Rate::from_mhz(20);
-/// The panel's maximum refresh rate is 85 Hz.
+/// The panel's maximum refresh rate is 85 Hz: frames no shorter than this.
 const MIN_FRAME_TIME: Duration = Duration::from_micros(11_800);
+/// Time between frames for the gate start pulse and preparing the next
+/// frame's table; frames start at fixed intervals of the rows plus this.
+const FRAME_GAP: Duration = Duration::from_micros(2_500);
 /// CKV clocks between the start pulse's edge and row 0. The datasheet: the
 /// first gate line turns on at the 5th CKV edge, counting the one that
 /// samples SPV; the row loop supplies the 5th.
@@ -92,8 +99,10 @@ pub struct Panel<'d, I2C> {
     vcom_mv: u16,
     gate_lead: u32,
     powered: bool,
-    /// Two-pixel action table for the current frame, and the LUT it was built from.
-    pairs: &'d mut PairLut,
+    /// Two-pixel action table for the current frame, and the LUT it was
+    /// built from. A pointer, not a `&mut`: the second core reads it during
+    /// a frame; it is written only between frames.
+    pairs: NonNull<PairLut>,
     pairs_for: Option<FrameLut>,
     /// Bring-up: capture the control lines during the next update's first frame.
     probe_next: bool,
@@ -124,7 +133,7 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
             vcom_mv: DEFAULT_VCOM_MV,
             gate_lead: DEFAULT_GATE_LEAD_CLOCKS,
             powered: false,
-            pairs,
+            pairs: NonNull::from(pairs),
             pairs_for: None,
             probe_next: false,
         }
@@ -251,26 +260,73 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
         assert!(old.len() == BUFFER_LEN && new.len() == BUFFER_LEN);
         let start = Instant::now();
         self.power_on()?;
-        let row_time = Duration::from_micros(plan.waveform.row_time_us as u64);
-        let driven: Result<(), Error<I2C::Error>> = (0..plan.frame_count()).try_for_each(|frame| {
-            let lut = plan.lut(frame);
-            let frame_start = Instant::now();
-            if self.pairs_for != Some(lut) {
-                self.pairs.fill(&lut);
-                self.pairs_for = Some(lut);
-            }
+        let timing = RowTiming {
+            on: Duration::from_micros(plan.waveform.row_time_us as u64),
+            period: Duration::from_micros(plan.waveform.row_period_us as u64),
+        };
+        assert!(timing.period * ROWS as u32 >= MIN_FRAME_TIME);
+        // Rows that did not change are all-hold in frames that hold unchanged
+        // pixels; finding them once saves reading them every frame.
+        let frames = plan.frame_count();
+        let mask = (0..frames)
+            .any(|f| holds_unchanged(&plan.lut(f)))
+            .then(|| changed_rows(old, new));
+        let mut latest = Duration::ZERO;
+        let mut frame_late = Duration::ZERO;
+        let frame_period = timing.period * ROWS as u32 + FRAME_GAP;
+        let mut frame_slot: Option<Instant> = None;
+        // After the last frame, an all-hold frame ends every row's last pulse
+        // after one period, as in every other frame.
+        let driven: Result<(), Error<I2C::Error>> = (0..=frames).try_for_each(|frame| {
+            let lut = if frame < frames {
+                plan.lut(frame)
+            } else {
+                [Action::Hold; 256]
+            };
+            let rows = match uniform(&lut) {
+                Some(action) => Rows::Uniform(uniform_byte(action)),
+                None => {
+                    if self.pairs_for != Some(lut) {
+                        // SAFETY: between frames nobody else reads the table.
+                        unsafe { self.pairs.as_mut().fill(&lut) };
+                        self.pairs_for = Some(lut);
+                    }
+                    let changed = if holds_unchanged(&lut) {
+                        mask.as_ref()
+                    } else {
+                        None
+                    };
+                    // SAFETY: the previous frame's rows were all taken; `old`,
+                    // `new`, the table and the mask outlive this frame, which
+                    // ends when drive_frame has taken all its rows.
+                    unsafe {
+                        PIPELINE.start_frame(&Frame {
+                            old,
+                            new,
+                            lut: self.pairs.as_ref(),
+                            changed,
+                            new_only: ignores_old(&lut),
+                        })
+                    };
+                    Rows::Encoded
+                }
+            };
+            // The first frame starts when it is ready; the rest on schedule.
+            let slot = *frame_slot.get_or_insert_with(Instant::now);
+            frame_late = frame_late.max(lateness(slot));
+            while Instant::now() < slot {}
+            frame_slot = Some(slot + frame_period);
             let probing = frame == 0 && self.probe_next;
             if probing {
                 crate::probe::arm();
             }
-            self.drive_frame(old, new, row_time)?;
+            latest = latest.max(self.drive_frame(&rows, timing)?);
             if probing {
                 self.probe_next = false;
                 let (cap, cycles) = crate::probe::wait();
                 info!("first frame, pins STV CKV LE:");
                 crate::probe::log_changes(cap, cycles, &[45, 48, 42], 40);
             }
-            while frame_start.elapsed() < MIN_FRAME_TIME {}
             Ok(())
         });
         // Never leave the high-voltage rails up, even when a frame failed.
@@ -278,78 +334,83 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
         driven?;
         off?;
         info!(
-            "EPD {:?} update: {} frames in {} ms",
+            "EPD {:?} update: {} frames in {} ms, frames up to {} us late, rows {} us",
             plan.mode,
-            plan.frame_count(),
-            start.elapsed().as_millis()
+            frames,
+            start.elapsed().as_millis(),
+            frame_late.as_micros(),
+            latest.as_micros(),
         );
+        // A row δ late gets a pulse δ longer in one frame and δ shorter in the
+        // next; a few percent of the frame period still shows in the grays.
+        if latest.max(frame_late) > frame_period / 50 {
+            warn!("EPD: rows fell behind their slots, grays may be off");
+        }
         Ok(())
     }
 
+    /// Drives one frame, each row in its own time slot. Returns how late the
+    /// latest row started.
     fn drive_frame(
         &mut self,
-        old: &[u8],
-        new: &[u8],
-        row_time: Duration,
-    ) -> Result<(), Error<I2C::Error>> {
-        let mut scratch = [0u8; BUS_ROW_BYTES];
+        rows: &Rows,
+        timing: RowTiming,
+    ) -> Result<Duration, Error<I2C::Error>> {
         let mut bus = self.bus.take().expect("bus present between frames");
-        let mut free = self.bufs[0].take().expect("buffer present between frames");
+        let mut buf = self.bufs[0].take().expect("buffer present between frames");
         let mut spare = self.bufs[1].take().expect("buffer present between frames");
+        let mut row = [0u8; BUS_ROW_BYTES];
 
         self.start_gate_scan();
 
-        // Shift in row 0 before the first latch.
-        encode_row_pairs(row(old, 0), row(new, 0), self.pairs, &mut scratch);
-        let cmd = load(&mut free, &scratch);
-        let (bus_back, buf_back) = finish(bus.send(Command::One(cmd), 0, free))?;
-        bus = bus_back;
-        free = buf_back;
+        // Shift in row 0 before the first latch, and have row 1 ready.
+        rows.fetch(0, &mut row);
+        let cmd = load(&mut buf, &row);
+        (bus, buf) = finish(bus.send(Command::One(cmd), 0, buf))?;
+        rows.fetch(1, &mut row);
+        let mut next_cmd = load(&mut spare, &row);
 
-        // Encode row 1 ahead of time; afterwards each iteration prepares the next.
-        let mut next_cmd = if ROWS > 1 {
-            encode_row_pairs(row(old, 1), row(new, 1), self.pairs, &mut scratch);
-            load(&mut spare, &scratch)
-        } else {
-            0
-        };
-
+        let first_row = Instant::now();
+        let mut late = Duration::ZERO;
         for r in 0..ROWS {
-            // Latch row r onto the source outputs and drive it.
+            let slot = first_row + timing.period * r as u32;
+            late = late.max(lateness(slot));
+            while Instant::now() < slot {}
+            // Latch row r onto the source outputs and drive it. The pixels
+            // keep their charge until the next frame writes them again: what
+            // sets the pulse is the slot timing, the same in every frame.
             self.pins.le.set_high();
-            self.delay.delay_nanos(300);
+            spin_ns(300);
             self.pins.le.set_low();
-            self.delay.delay_nanos(200);
+            spin_ns(200);
             self.pins.ckv.set_high();
             let row_start = Instant::now();
 
-            // While row r is driven: shift in row r+1 (already in `spare`).
-            // Row r+2 goes into `free`.
-            // After the last row, shift a hold row so nothing stays latched.
-            if r + 1 >= ROWS {
-                scratch.fill(0);
-                next_cmd = load(&mut spare, &scratch);
-            }
+            // While row r is driven, shift in row r+1 (ready in `spare`) and
+            // prepare row r+2 in `buf`. After the last row shift a hold row,
+            // so nothing stays latched.
             let transfer = bus
                 .send(Command::One(next_cmd), 0, spare)
                 .map_err(|(e, _, _)| Error::Dma(e))?;
             if r + 2 < ROWS {
-                encode_row_pairs(row(old, r + 2), row(new, r + 2), self.pairs, &mut scratch);
-                next_cmd = load(&mut free, &scratch);
+                rows.fetch(r + 2, &mut row);
+            } else {
+                row.fill(0);
             }
-            while row_start.elapsed() < row_time {}
-            let (bus_back, shifted) = finish(Ok(transfer))?;
-            bus = bus_back;
-            spare = free;
-            free = shifted;
+            next_cmd = load(&mut buf, &row);
+            while row_start.elapsed() < timing.on {}
+            let shifted;
+            (bus, shifted) = finish(Ok(transfer))?;
+            spare = buf;
+            buf = shifted;
 
             self.pins.ckv.set_low();
-            self.delay.delay_nanos(500);
+            spin_ns(500);
         }
 
         self.bus = Some(bus);
-        self.bufs = [Some(free), Some(spare)];
-        Ok(())
+        self.bufs = [Some(buf), Some(spare)];
+        Ok(late)
     }
 
     /// Starts a gate scan: SPV low across one full CKV period, then lead-in clocks.
@@ -381,6 +442,50 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
     }
 }
 
+/// Busy-waits about `ns` nanoseconds on the CPU cycle counter. Polling the
+/// system timer, as `Delay` does, costs microseconds per call.
+#[inline(always)]
+fn spin_ns(ns: u32) {
+    let cycles = ns * CPU_MHZ / 1000;
+    let start = xtensa_lx::timer::get_cycle_count();
+    while xtensa_lx::timer::get_cycle_count().wrapping_sub(start) < cycles {}
+}
+
+/// CPU clock, as configured in `main` (`CpuClock::max()`).
+const CPU_MHZ: u32 = 240;
+
+/// How far past `slot` it is now; zero before it.
+fn lateness(slot: Instant) -> Duration {
+    Instant::now()
+        .duration_since_epoch()
+        .saturating_sub(slot.duration_since_epoch())
+}
+
+#[derive(Clone, Copy)]
+struct RowTiming {
+    /// Minimum gate on-time.
+    on: Duration,
+    /// Row start to row start.
+    period: Duration,
+}
+
+/// Where a frame's bus rows come from.
+enum Rows {
+    /// Every byte the same: the frame's LUT has a single action.
+    Uniform(u8),
+    /// Encoded by the row pipeline.
+    Encoded,
+}
+
+impl Rows {
+    fn fetch(&self, row: usize, out: &mut [u8; BUS_ROW_BYTES]) {
+        match self {
+            Rows::Uniform(byte) => out.fill(*byte),
+            Rows::Encoded => PIPELINE.take(row, out),
+        }
+    }
+}
+
 /// Copies a bus row into a DMA buffer, returning the first byte, which goes
 /// out as the i8080 command so that XSTL is low exactly for it.
 fn load(buf: &mut DmaTxBuf, row: &[u8; BUS_ROW_BYTES]) -> u8 {
@@ -403,9 +508,4 @@ fn finish<E>(started: Started<'_>) -> Result<(I8080<'_, Blocking>, DmaTxBuf), Er
         }
         Err((e, _, _)) => Err(Error::Dma(e)),
     }
-}
-
-/// Row `r` of a native-orientation framebuffer.
-fn row(fb: &[u8], r: usize) -> &[u8] {
-    &fb[r * FB_ROW_BYTES..(r + 1) * FB_ROW_BYTES]
 }
