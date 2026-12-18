@@ -21,14 +21,18 @@ use esp_hal::i2c::master::{Config as I2cConfig, I2c};
 use esp_hal::lcd_cam::{LcdCam, lcd::i8080::I8080};
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
+use esp_hal::uart::Uart;
 use ferrovelo_core::epd::{UpdateMode, UpdatePlan, Waveform};
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
+use ferrovelo_core::gnss::FixKind;
+use ferrovelo_core::time::Zone;
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
 use ferrovelo_core::ui::test_pattern;
 use ferrovelo_drivers::pca9535::Pca9535;
 use ferrovelo_drivers::tps65185::Tps65185;
 use ferrovelo_firmware::board::{expander, i2c_addr};
 use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
+use ferrovelo_firmware::gnss;
 use log::{error, info};
 
 extern crate alloc;
@@ -39,13 +43,15 @@ esp_bootloader_esp_idf::esp_app_desc!();
 
 /// Partial updates between full (flashing) refreshes, to clear ghosting.
 const PARTIALS_PER_FULL: u32 = 20;
+/// Local time zone for the clock. TODO: make configurable.
+const ZONE: Zone = Zone::CET;
 
 #[allow(
     clippy::large_stack_frames,
     reason = "it's not unusual to allocate larger buffers etc. in main"
 )]
 #[esp_rtos::main]
-async fn main(_spawner: Spawner) -> ! {
+async fn main(spawner: Spawner) -> ! {
     esp_println::logger::init_logger_from_env();
 
     let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
@@ -105,6 +111,16 @@ async fn main(_spawner: Spawner) -> ! {
         Tps65185::new(RefCellDevice::new(&i2c)),
     );
 
+    // GNSS: power its rail, then listen on UART0.
+    panel.expander().set(expander::GNSS_LORA_EN, true).unwrap();
+    let uart = Uart::new(p.UART0, gnss::uart_config(38_400))
+        .unwrap()
+        .with_rx(p.GPIO44)
+        .with_tx(p.GPIO43)
+        .into_async();
+    spawner.spawn(gnss::run(uart).unwrap());
+    let mut fixes = gnss::FIX.receiver().unwrap();
+
     match panel.temperature() {
         Ok(t) => info!("panel temperature {t} °C"),
         Err(e) => error!("PMIC not responding: {e:?}"),
@@ -127,6 +143,18 @@ async fn main(_spawner: Spawner) -> ! {
     };
     let mut partials = 0;
     loop {
+        if let Some(fix) = fixes.try_get() {
+            data.gps = match fix.kind {
+                FixKind::None => GpsFix::None,
+                FixKind::Fix2d => GpsFix::Fix2d,
+                FixKind::Fix3d => GpsFix::Fix3d,
+            };
+            data.speed_dkmh = fix.speed_mps.map_or(0, |v| (v * 36.0) as u16);
+            if let Some(t) = fix.time {
+                data.clock = ZONE.local_hm(&t);
+            }
+        }
+
         let start = esp_hal::time::Instant::now();
         ride::draw(&mut Framebuffer::new(&mut next, Rotation::Portrait), &data).unwrap();
         info!("ride screen rendered in {} ms", start.elapsed().as_millis());
@@ -139,9 +167,6 @@ async fn main(_spawner: Spawner) -> ! {
         show(&mut panel, &mut shown, &next, mode, waveform);
         partials = (partials + 1) % PARTIALS_PER_FULL;
 
-        data.speed_dkmh = (data.speed_dkmh + 13) % 600;
-        data.moving_time_s += 5;
-        data.distance_m += 37;
         Timer::after(Duration::from_secs(5)).await;
     }
 }

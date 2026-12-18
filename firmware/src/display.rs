@@ -123,6 +123,11 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
         self.vcom_mv = millivolts;
     }
 
+    /// The I/O expander, which also switches the GNSS/LoRa rail and reads the button.
+    pub fn expander(&mut self) -> &mut Pca9535<I2C> {
+        &mut self.pca
+    }
+
     /// Gate clocks between the start pulse and the first row (see
     /// [`DEFAULT_GATE_LEAD_CLOCKS`]).
     pub fn set_gate_lead(&mut self, clocks: u32) {

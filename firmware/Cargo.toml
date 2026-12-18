@@ -42,6 +42,7 @@ esp-println = { version = "0.18.0", default-features = false, features = [
 
 critical-section = "1.2.0"
 embedded-graphics = "0.8.2"
+embassy-sync = "0.8.0"
 embedded-hal = "1.0.0"
 embedded-hal-bus = "0.3.0"
 ferrovelo-core = { path = "../crates/ferrovelo-core" }
