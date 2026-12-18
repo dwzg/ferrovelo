@@ -1,0 +1,12 @@
+[package]
+name = "ferrovelo-nav"
+description = "Route following for Ferrovelo: GPX parsing, progress tracking, off-route detection, turn cues"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ferrovelo-core.workspace = true
+libm.workspace = true

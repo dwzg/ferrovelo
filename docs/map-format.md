@@ -36,12 +36,15 @@ the regions they ride in, and update one region without the rest.
 | Tile blobs        |  ordered by (zoom, morton)
 | ...               |
 +-------------------+  index offset
-| Tile index        |  tile_count × 16 bytes: zoom u8, pad, morton u48 (6 bytes),
-+-------------------+  offset u40 (5 bytes), length u24 (3 bytes)
+| Tile index        |  tile_count × 12 bytes, little endian:
++-------------------+  z u8, dx u8, dy u8, flags u8, offset u32, length u32
 ```
 
-The index for a dense region is a few hundred KB: small enough to binary-search
-from the card directly, or to cache in PSRAM for the regions near the rider.
+`dx`/`dy` are the tile's position relative to the region's top-left tile at
+that zoom (a zoom-6 region spans at most 256 tiles per axis at zoom 14, so a
+byte is enough). Entries are sorted by (z, Morton code of dx/dy) and found by
+binary search. The index for a dense region is a few tens of KB; the device
+loads it into PSRAM when the region is first needed.
 
 ## Zoom levels
 

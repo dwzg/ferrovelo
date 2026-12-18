@@ -44,6 +44,7 @@ The display driver is written from the datasheets rather than ported from
 | `crates/ferrovelo-drivers` | `embedded-hal` drivers for the board's chips (PCA9535, TPS65185, …) |
 | `crates/ferrovelo-map` | The `.fvm` offline map format: `no_std` reader, `std` writer |
 | `crates/ferrovelo-render` | Map renderer: tiles → grayscale, heading-up rotation |
+| `crates/ferrovelo-nav` | GPX parsing, route tracking, off-route detection, turn cues |
 | `sim` | Desktop simulator: renders screens through the real framebuffer to PNG |
 | `tools/mapgen` | Converts OpenStreetMap extracts into `.fvm` files |
 | `firmware` | ESP32-S3 firmware (separate workspace, `esp` toolchain) |
@@ -74,6 +75,16 @@ cargo run --release -p ferrovelo-sim -- --maps maps --lat 47.141 --lon 9.521 \
 To use the maps on the device, format a microSD card as FAT32 and copy the
 output directory to it as `MAPS` (so the card holds `MAPS/6/<x>/<y>.fvm`).
 
+Routes: put GPX files (tracks or routes, from any planner) in `ROUTES/` on the
+card, with 8.3 file names such as `ROUTES/ALPS1.GPX`. The newest one is loaded
+at start-up. In the simulator, `--gpx route.gpx --along 4.05` places the rider
+4.05 km along a route (`--offset 120` puts them 120 m off it):
+
+```sh
+cargo run --release -p ferrovelo-sim -- --maps maps --gpx route.gpx --along 4.05 \
+  -o sim/out/ride-nav.png
+```
+
 Firmware (needs [`espup`](https://github.com/esp-rs/espup) and
 [`espflash`](https://github.com/esp-rs/espflash)):
 
@@ -92,7 +103,8 @@ cargo run --release                   # builds, flashes and opens the monitor
    partial refresh, fast 1-bit mode for map panning.
 3. **GNSS and SD:** UBX configuration of the M10, position logging to SD.
 4. **Maps:** `mapgen` for Europe, on-device renderer with rotation.
-5. **Navigation:** GPX routes, map matching, off-route detection, turn cues.
+5. **Navigation:** GPX routes, map matching, off-route detection, turn cues
+   (done in the simulator); next: rerouting to rejoin, elevation profile.
 6. **Recording and sensors:** FIT files, BLE sensors, power management.
 7. **Group rides:** riders' positions over LoRa (SX1262) in GPS-timed slots,
    encrypted with a group key; riders shown on the map, regroup and SOS messages.

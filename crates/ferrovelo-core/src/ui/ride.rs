@@ -28,6 +28,8 @@ pub struct RideData {
     pub clock: (u8, u8),
     pub battery_pct: u8,
     pub gps: GpsFix,
+    /// Shown across the top of the map while following a route.
+    pub nav: Option<super::nav::NavPanel>,
 }
 
 const STATUS_H: i32 = 44;
@@ -92,6 +94,9 @@ where
 
     draw_map(target, map)?;
     draw_rider(target, map_anchor(&map))?;
+    if let Some(nav) = &data.nav {
+        super::nav::draw(target, &map, nav)?;
+    }
     let divider = if portrait {
         Line::new(
             Point::new(0, content_top + map_side),

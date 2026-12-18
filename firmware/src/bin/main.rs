@@ -10,6 +10,7 @@
 use core::cell::RefCell;
 
 use alloc::vec;
+use alloc::vec::Vec;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
 use embedded_hal_bus::i2c::RefCellDevice;
@@ -39,6 +40,7 @@ use ferrovelo_firmware::board::{expander, i2c_addr};
 use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
 use ferrovelo_firmware::gnss;
 use ferrovelo_firmware::storage::MapStore;
+use ferrovelo_nav::{Route, Tracker, gpx};
 use ferrovelo_render::Renderer;
 use ferrovelo_render::viewport::{Viewport, World};
 use log::{error, info, warn};
@@ -55,6 +57,8 @@ const PARTIALS_PER_FULL: u32 = 20;
 const MAP_ZOOM: f64 = 15.0;
 /// Below this speed (m/s) the GNSS course is unreliable.
 const MIN_SPEED_FOR_COURSE: f32 = 1.5;
+/// Seconds between screen updates.
+const REDRAW_SECS: u32 = 5;
 /// Local time zone for the clock. TODO: make configurable.
 const ZONE: Zone = Zone::CET;
 
@@ -190,11 +194,21 @@ async fn main(spawner: Spawner) -> ! {
         gps: GpsFix::None,
         ..Default::default()
     };
+    let mut tracker = maps.as_ref().and_then(load_route);
+    let mut route_world: Vec<World> = tracker.as_ref().map_or(Vec::new(), |t| {
+        t.route()
+            .points
+            .iter()
+            .map(|p| World::from_e7(p.pos.lat_e7, p.pos.lon_e7))
+            .collect()
+    });
     let mut partials = 0;
     let mut bearing = 0.0f64;
     let mut position = None;
+    let mut ticks = 0u32;
     loop {
-        if let Some(fix) = fixes.try_get() {
+        Timer::after(Duration::from_secs(1)).await;
+        if let Some(fix) = fixes.try_changed() {
             data.gps = match fix.kind {
                 FixKind::None => GpsFix::None,
                 FixKind::Fix2d => GpsFix::Fix2d,
@@ -211,6 +225,22 @@ async fn main(spawner: Spawner) -> ! {
             if let Some(t) = fix.time {
                 data.clock = ZONE.local_hm(&t);
             }
+            if let (Some(t), Some(pos), true) =
+                (tracker.as_mut(), position, fix.kind != FixKind::None)
+            {
+                let status = t.update(pos);
+                data.nav = Some(status.panel());
+                if status.finished {
+                    info!("route finished");
+                    tracker = None;
+                    route_world.clear();
+                    data.nav = None;
+                }
+            }
+        }
+        ticks += 1;
+        if !ticks.is_multiple_of(REDRAW_SECS) {
+            continue;
         }
 
         let start = esp_hal::time::Instant::now();
@@ -223,7 +253,7 @@ async fn main(spawner: Spawner) -> ! {
                     area,
                 );
                 let t = esp_hal::time::Instant::now();
-                let stats = renderer.render(fb, &view, store)?;
+                let stats = renderer.render_with_route(fb, &view, store, &route_world)?;
                 info!(
                     "map: {} tiles, {} features in {} ms",
                     stats.tiles,
@@ -249,9 +279,36 @@ async fn main(spawner: Spawner) -> ! {
         };
         show(&mut panel, &mut shown, &next, mode, waveform);
         partials = (partials + 1) % PARTIALS_PER_FULL;
-
-        Timer::after(Duration::from_secs(5)).await;
     }
+}
+
+/// Loads and prepares the newest route on the card.
+// Runs once at boot on the main stack; the frame is log formatting temporaries.
+#[allow(clippy::large_stack_frames)]
+fn load_route<D>(store: &MapStore<D>) -> Option<Tracker>
+where
+    D: embedded_sdmmc::BlockDevice,
+    D::Error: core::error::Error,
+{
+    let bytes = store
+        .newest_route()
+        .inspect_err(|e| warn!("reading route: {e:?}"))
+        .ok()??;
+    let start = esp_hal::time::Instant::now();
+    let gpx = gpx::parse(&bytes)
+        .inspect_err(|e| warn!("bad GPX: {e:?}"))
+        .ok()?;
+    drop(bytes);
+    let route = Route::new(&gpx.points)?;
+    info!(
+        "route {}: {} m, {} m ascent, {} cues, prepared in {} ms",
+        gpx.name.as_deref().unwrap_or("?"),
+        route.length_m() as u32,
+        route.ascent_m as u32,
+        route.cues.len(),
+        start.elapsed().as_millis()
+    );
+    Some(Tracker::new(route))
 }
 
 fn show<I2C: embedded_hal::i2c::I2c>(

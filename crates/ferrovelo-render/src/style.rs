@@ -9,6 +9,10 @@ use embedded_graphics::pixelcolor::Gray4;
 use ferrovelo_map::class::{Class, flags};
 
 pub const BACKGROUND: Gray4 = Gray4::new(15);
+/// The route being followed: dark, wide, with a white halo.
+pub const ROUTE: Gray4 = Gray4::new(4);
+/// Route width in pixels at zoom 15.
+pub const ROUTE_WIDTH: f32 = 9.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AreaStyle {

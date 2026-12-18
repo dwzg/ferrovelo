@@ -1,4 +1,5 @@
-//! Map files on the SD card: `MAPS/6/<x>/<y>.FVM`, read on demand.
+//! The SD card: map files `MAPS/6/<x>/<y>.FVM`, read on demand, and
+//! routes in `ROUTES/*.GPX`.
 //!
 //! Region indexes are loaded into PSRAM the first time a region is touched.
 //! Tile blobs go through a small byte-bounded LRU cache, because a map
@@ -8,8 +9,11 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use core::ops::ControlFlow;
+
 use embedded_sdmmc::{
-    BlockDevice, Mode, RawDirectory, RawFile, TimeSource, Timestamp, VolumeIdx, VolumeManager,
+    BlockDevice, Mode, RawDirectory, RawFile, ShortFileName, TimeSource, Timestamp, VolumeIdx,
+    VolumeManager,
 };
 use ferrovelo_map::header::HEADER_LEN;
 use ferrovelo_map::region::{INDEX_ENTRY_LEN, RegionIndex};
@@ -18,6 +22,9 @@ use ferrovelo_render::TileSource;
 use log::{info, warn};
 
 pub const MAP_DIR: &str = "MAPS";
+pub const ROUTE_DIR: &str = "ROUTES";
+/// Larger GPX files are refused (≈ 50 000 points; PSRAM has room, the parse time is the limit).
+const MAX_ROUTE_BYTES: u32 = 4 * 1024 * 1024;
 const REGION_ZOOM: u8 = 6;
 /// Region files kept open at once (embedded-sdmmc's file limit is 4).
 const OPEN_REGIONS: usize = 3;
@@ -49,7 +56,9 @@ struct Region {
 
 pub struct MapStore<D: BlockDevice> {
     volumes: VolumeManager<D, NoClock, 4, 4, 1>,
-    maps: RawDirectory,
+    root: RawDirectory,
+    /// `None` when the card has no map directory.
+    maps: Option<RawDirectory>,
     /// `None` marks regions known to be absent, so they are not looked up again.
     regions: BTreeMap<TileId, Option<Region>>,
     cache: Vec<(TileId, Vec<u8>, u32)>,
@@ -73,17 +82,18 @@ impl<D: BlockDevice> MapStore<D>
 where
     D::Error: core::error::Error,
 {
-    /// Mounts the first FAT partition and opens the map directory.
+    /// Mounts the first FAT partition and opens the map directory if there is one.
     pub fn open(device: D) -> Result<Self, Error<D::Error>> {
         let volumes = VolumeManager::new_with_limits(device, NoClock, 0);
         let volume = volumes.open_raw_volume(VolumeIdx(0))?;
         let root = volumes.open_root_dir(volume)?;
-        let maps = volumes.open_dir(root, MAP_DIR);
-        volumes.close_dir(root)?;
-        let maps = maps?;
-        info!("map store mounted");
+        let maps = volumes.open_dir(root, MAP_DIR).ok();
+        if maps.is_none() {
+            warn!("no {MAP_DIR} directory on the SD card");
+        }
         Ok(Self {
             volumes,
+            root,
             maps,
             regions: BTreeMap::new(),
             cache: Vec::new(),
@@ -93,10 +103,13 @@ where
     }
 
     fn open_region(&self, region: TileId) -> Result<Option<Region>, Error<D::Error>> {
+        let Some(maps) = self.maps else {
+            return Ok(None);
+        };
         let mut name = [0u8; 12];
         let level = self
             .volumes
-            .open_dir(self.maps, fmt(&mut name, region.z as u32, ""));
+            .open_dir(maps, fmt(&mut name, region.z as u32, ""));
         let Ok(level) = level else { return Ok(None) };
         let column = self.volumes.open_dir(level, fmt(&mut name, region.x, ""));
         self.volumes.close_dir(level)?;
@@ -122,6 +135,44 @@ where
             index,
             last_used: self.clock,
         }))
+    }
+
+    /// Reads the most recently modified `ROUTES/*.GPX`, if any.
+    pub fn newest_route(&self) -> Result<Option<Vec<u8>>, Error<D::Error>> {
+        let Ok(dir) = self.volumes.open_dir(self.root, ROUTE_DIR) else {
+            return Ok(None);
+        };
+        let result = self.newest_route_in(dir);
+        self.volumes.close_dir(dir)?;
+        result
+    }
+
+    fn newest_route_in(&self, dir: RawDirectory) -> Result<Option<Vec<u8>>, Error<D::Error>> {
+        let mut newest: Option<(ShortFileName, Timestamp, u32)> = None;
+        self.volumes.iterate_dir(dir, |entry| {
+            let is_gpx = entry.name.extension().eq_ignore_ascii_case(b"GPX");
+            if is_gpx
+                && !entry.attributes.is_directory()
+                && newest.as_ref().is_none_or(|n| entry.mtime > n.1)
+            {
+                newest = Some((entry.name, entry.mtime, entry.size));
+            }
+            ControlFlow::Continue(())
+        })?;
+        let Some((name, _, size)) = newest else {
+            return Ok(None);
+        };
+        if size > MAX_ROUTE_BYTES {
+            warn!("route {name} is {size} bytes, more than the {MAX_ROUTE_BYTES} supported");
+            return Ok(None);
+        }
+        let file = self.volumes.open_file_in_dir(dir, name, Mode::ReadOnly)?;
+        let mut bytes = vec![0u8; size as usize];
+        let read = self.read_at(file, 0, &mut bytes);
+        self.volumes.close_file(file)?;
+        read?;
+        info!("route {name}: {size} bytes");
+        Ok(Some(bytes))
     }
 
     fn read_at(&self, file: RawFile, offset: u32, buf: &mut [u8]) -> Result<(), Error<D::Error>> {

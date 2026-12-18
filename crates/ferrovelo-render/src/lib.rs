@@ -18,7 +18,7 @@ use ferrovelo_map::class::{Class, Kind};
 use ferrovelo_map::feature::{Feature, TileReader};
 
 use fill::Filler;
-use viewport::{Affine, Viewport};
+use viewport::{Affine, Viewport, World};
 
 /// Zoom levels present in map files, coarsest first.
 pub const DATA_ZOOMS: [u8; 4] = [8, 10, 12, 14];
@@ -79,6 +79,21 @@ impl Renderer {
         D: DrawTarget<Color = Gray4>,
         S: TileSource + ?Sized,
     {
+        self.render_with_route(target, view, source, &[])
+    }
+
+    /// Like [`Self::render`], with a route drawn above roads and below POIs.
+    pub fn render_with_route<D, S>(
+        &mut self,
+        target: &mut D,
+        view: &Viewport,
+        source: &mut S,
+        route: &[World],
+    ) -> Result<RenderStats, D::Error>
+    where
+        D: DrawTarget<Color = Gray4>,
+        S: TileSource + ?Sized,
+    {
         let mut stats = RenderStats::default();
         let mut clipped = target.clipped(&view.area);
         clipped.fill_solid(&view.area, style::BACKGROUND)?;
@@ -90,6 +105,9 @@ impl Renderer {
         // Draw pass by pass across all tiles, so a road in one tile is never
         // covered by an area from the next.
         for pass in [Pass::Areas, Pass::Casings, Pass::Lines, Pass::Points] {
+            if pass == Pass::Points && route.len() >= 2 {
+                self.draw_route(&mut clipped, view, route, width_scale)?;
+            }
             for &tile in &tiles {
                 let transform = view.tile_transform(tile);
                 let mut result = Ok(());
@@ -150,6 +168,51 @@ impl Renderer {
                 || pass == Pass::Points
             {
                 stats.features += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_route<D>(
+        &mut self,
+        target: &mut D,
+        view: &Viewport,
+        route: &[World],
+        scale: f32,
+    ) -> Result<(), D::Error>
+    where
+        D: DrawTarget<Color = Gray4>,
+    {
+        // Only the part near the screen: skip points far outside it.
+        let margin = (view.area.size.width + view.area.size.height) as f64;
+        let tl = view.area.top_left;
+        let (lo_x, lo_y) = (tl.x as f64 - margin, tl.y as f64 - margin);
+        let (hi_x, hi_y) = (lo_x + 3.0 * margin, lo_y + 3.0 * margin);
+        let width = (style::ROUTE_WIDTH * scale).max(4.0);
+        let outer = PrimitiveStyle::with_stroke(Gray4::WHITE, libm::roundf(width + 4.0) as u32);
+        let inner = PrimitiveStyle::with_stroke(style::ROUTE, libm::roundf(width) as u32);
+        self.points.clear();
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut run_start = None;
+        for w in route {
+            let (x, y) = view.to_screen(*w);
+            let inside = (lo_x..hi_x).contains(&x) && (lo_y..hi_y).contains(&y);
+            if inside {
+                if run_start.is_none() {
+                    run_start = Some(self.points.len());
+                }
+                self.points.push((x as f32, y as f32));
+            } else if let Some(s) = run_start.take() {
+                runs.push((s, self.points.len()));
+            }
+        }
+        if let Some(s) = run_start {
+            runs.push((s, self.points.len()));
+        }
+        // White halo first, then the route, so it stands out over dark areas too.
+        for style in [outer, inner] {
+            for &(a, b) in &runs {
+                stroke_polyline(target, &self.points[a..b], style)?;
             }
         }
         Ok(())

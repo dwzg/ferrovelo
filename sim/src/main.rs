@@ -12,8 +12,10 @@ use anyhow::Context;
 use clap::{Parser, ValueEnum};
 use embedded_graphics::prelude::*;
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
+use ferrovelo_core::geo::LatLon;
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
 use ferrovelo_core::ui::test_pattern;
+use ferrovelo_nav::{Route, Tracker};
 use ferrovelo_render::Renderer;
 use ferrovelo_render::viewport::{Viewport, World};
 
@@ -44,6 +46,16 @@ struct Args {
     /// Direction of travel in degrees; the map turns so it points up.
     #[arg(long, default_value_t = 0.0)]
     bearing: f64,
+    /// Route to follow (GPX). The rider is placed on it, see `--along`.
+    #[arg(long)]
+    gpx: Option<PathBuf>,
+    /// With `--gpx`: kilometres along the route to place the rider
+    /// (overrides --lat/--lon/--bearing).
+    #[arg(long, default_value_t = 0.0)]
+    along: f64,
+    /// With `--gpx`: metres to shift the rider off the route, to the right.
+    #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+    offset: f64,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -70,14 +82,47 @@ fn main() -> anyhow::Result<()> {
         None => None,
     };
     let mut renderer = Renderer::new();
-    let center = World::from_degrees(args.lat, args.lon);
+    let mut center = World::from_degrees(args.lat, args.lon);
+    let mut bearing = args.bearing;
+    let mut nav = None;
+    let mut route_world = Vec::new();
+    if let Some(path) = &args.gpx {
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let gpx = ferrovelo_nav::gpx::parse(&bytes)
+            .map_err(|e| anyhow::anyhow!("{}: {e:?}", path.display()))?;
+        let route = Route::new(&gpx.points).context("route has fewer than two points")?;
+        eprintln!(
+            "route {:?}: {:.2} km, {:.0} m ascent, {} turn cues",
+            gpx.name.as_deref().unwrap_or("?"),
+            route.length_m() / 1000.0,
+            route.ascent_m,
+            route.cues.len()
+        );
+        route_world = route
+            .points
+            .iter()
+            .map(|p| World::from_e7(p.pos.lat_e7, p.pos.lon_e7))
+            .collect();
+        let (on_route, heading) = route.at((args.along * 1000.0) as f32);
+        let pos = shift_right(on_route, heading as f64, args.offset);
+        let mut tracker = Tracker::new(route);
+        // Several fixes, so off-route detection (which needs a few) can trigger.
+        let status = (0..3)
+            .map(|_| tracker.update(pos))
+            .last()
+            .expect("three updates");
+        eprintln!("status: {status:?}");
+        nav = Some(status.panel());
+        center = World::from_e7(pos.lat_e7, pos.lon_e7);
+        bearing = heading as f64;
+    }
     let started = Instant::now();
     let mut render_map = |fb: &mut Framebuffer, area| {
         let Some(source) = source.as_mut() else {
             return ride::placeholder_map(fb, area);
         };
-        let view = Viewport::heading_up(center, args.zoom, args.bearing, area);
-        let stats = renderer.render(fb, &view, source)?;
+        let view = Viewport::heading_up(center, args.zoom, bearing, area);
+        let stats = renderer.render_with_route(fb, &view, source, &route_world)?;
         eprintln!(
             "map: {} tiles, {} features, {:.2} m/px{}",
             stats.tiles,
@@ -101,6 +146,7 @@ fn main() -> anyhow::Result<()> {
                 clock: (14, 7),
                 battery_pct: 83,
                 gps: GpsFix::Fix3d,
+                nav,
             };
             ride::draw(&mut fb, &data, render_map)
         }
@@ -119,6 +165,16 @@ fn main() -> anyhow::Result<()> {
     write_png(&fb, &args.output)?;
     println!("wrote {}", args.output.display());
     Ok(())
+}
+
+/// Moves `p` sideways by `metres`, to the right of `heading`.
+fn shift_right(p: LatLon, heading: f64, metres: f64) -> LatLon {
+    let right = (heading + 90.0).to_radians();
+    let m_per_deg = 111_320.0;
+    LatLon::from_degrees(
+        p.lat() + metres * right.cos() / m_per_deg,
+        p.lon() + metres * right.sin() / (m_per_deg * p.lat().to_radians().cos()),
+    )
 }
 
 fn write_png(fb: &Framebuffer, path: &Path) -> anyhow::Result<()> {
