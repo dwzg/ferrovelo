@@ -121,9 +121,18 @@ async fn main(spawner: Spawner) -> ! {
     let timg0 = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
     // Bring-up aid: after a reset the host needs a moment to reattach to the
-    // USB serial port; without this the first log lines are lost.
-    Timer::after(Duration::from_millis(1500)).await;
-    info!("ferrovelo {} starting", env!("CARGO_PKG_VERSION"));
+    // USB serial port; without this the first log lines are lost. Not after
+    // a wake from sleep: there the rider is waiting, not a log.
+    let woke =
+        esp_hal::system::reset_reason() == Some(esp_hal::rtc_cntl::SocResetReason::CoreDeepSleep);
+    if !woke {
+        Timer::after(Duration::from_millis(1500)).await;
+    }
+    info!(
+        "ferrovelo {} starting{}",
+        env!("CARGO_PKG_VERSION"),
+        if woke { " (woken from sleep)" } else { "" }
+    );
     info!("heap: {}", esp_alloc::HEAP.stats());
 
     // Shared I2C bus: expander, PMIC, touch, RTC, fuel gauge, charger.
@@ -332,7 +341,10 @@ async fn main(spawner: Spawner) -> ! {
     let mut last_moving = 0u32;
     let mut last_drawn = None;
     loop {
-        Timer::after(Duration::from_secs(1)).await;
+        // The first pass draws at once; then one pass a second.
+        if ticks > 0 {
+            Timer::after(Duration::from_secs(1)).await;
+        }
         if DEMO_RIDE && let Some(t) = tracker.as_ref() {
             let fix = demo_fix(t.route(), demo_start.elapsed().as_secs() as u32);
             gnss::FIX.sender().send(fix);
@@ -475,8 +487,9 @@ async fn main(spawner: Spawner) -> ! {
             let _ = panel.expander().set(expander::GNSS_LORA_EN, false);
             power::deep_sleep(boot_button, p.LPWR);
         }
+        let redraw = ticks.is_multiple_of(REDRAW_SECS);
         ticks += 1;
-        if !ticks.is_multiple_of(REDRAW_SECS) {
+        if !redraw {
             continue;
         }
 
