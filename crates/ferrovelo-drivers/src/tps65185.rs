@@ -112,6 +112,11 @@ impl<I2C: I2c> Tps65185<I2C> {
         self.write(reg::ENABLE, bits)
     }
 
+    /// Reads the ENABLE register. See [`enable`].
+    pub fn enable(&mut self) -> Result<u8, Error<I2C::Error>> {
+        self.read(reg::ENABLE)
+    }
+
     /// Reads the per-rail power-good bits. See [`pg`].
     pub fn power_good(&mut self) -> Result<u8, Error<I2C::Error>> {
         self.read(reg::PG)

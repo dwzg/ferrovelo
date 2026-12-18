@@ -16,6 +16,7 @@ use embassy_time::{Duration, Timer};
 use embedded_hal_bus::i2c::RefCellDevice;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use embedded_sdmmc::SdCard;
+use embedded_sdmmc::sdcard::spi::AcquireOpts;
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
@@ -60,6 +61,10 @@ const PARTIALS_PER_FULL: u32 = 20;
 const MAP_ZOOM: f64 = 15.0;
 /// Below this speed (m/s) the GNSS course is unreliable.
 const MIN_SPEED_FOR_COURSE: f32 = 1.5;
+/// Show the panel test pattern for 15 s at boot (gray calibration).
+const BOOT_TEST_PATTERN: bool = false;
+/// Capture the panel control lines during the first update (bring-up).
+const PROBE: bool = false;
 /// Seconds between screen updates.
 const REDRAW_SECS: u32 = 5;
 /// Local time zone for the clock. TODO: make configurable.
@@ -170,9 +175,14 @@ async fn main(_spawner: Spawner) -> ! {
     .with_mosi(p.GPIO13)
     .with_miso(p.GPIO21);
     let sd_cs = Output::new(p.GPIO12, Level::High, OutputConfig::default());
-    let card = SdCard::new(
+    // Few retries: with no card inserted, the default 50 hold up the boot.
+    let card = SdCard::new_with_options(
         ExclusiveDevice::new(spi, sd_cs, Delay::new()).unwrap(),
         Delay::new(),
+        AcquireOpts {
+            use_crc: true,
+            acquire_retries: 3,
+        },
     );
     // Probe with the card type rather than the size: reading the size parses
     // the CSD register, and some cards carry a wrong checksum in it, which
@@ -210,10 +220,19 @@ async fn main(_spawner: Spawner) -> ! {
     let mut next = vec![0xffu8; BUFFER_LEN];
     let waveform = Waveform::DEFAULT;
 
-    // Bring-up: test pattern first, so a photo of the panel tells us what to tune.
-    test_pattern::draw(&mut Framebuffer::new(&mut next, Rotation::Landscape)).unwrap();
-    show(&mut panel, &mut shown, &next, UpdateMode::Full, waveform);
-    Timer::after(Duration::from_secs(15)).await;
+    // Bring-up logic analyzer on the second core, off by default: it keeps
+    // a core spinning. See `ferrovelo_firmware::probe`.
+    if PROBE {
+        ferrovelo_firmware::probe::watch(&[4, 5, 6, 7, 8, 15, 16, 17, 18, 41, 42, 45, 48]);
+        ferrovelo_firmware::probe::start(p.CPU_CTRL, Vec::leak(vec![(0, 0); 60_000]));
+        panel.probe_next_update();
+    }
+
+    if BOOT_TEST_PATTERN {
+        test_pattern::draw(&mut Framebuffer::new(&mut next, Rotation::Landscape)).unwrap();
+        show(&mut panel, &mut shown, &next, UpdateMode::Full, waveform);
+        Timer::after(Duration::from_secs(15)).await;
+    }
 
     let mut data = RideData {
         battery_pct: 100,
@@ -270,12 +289,20 @@ async fn main(_spawner: Spawner) -> ! {
         }
 
         let start = esp_hal::time::Instant::now();
-        let draw_map = |fb: &mut Framebuffer, area| match (maps.as_mut(), position) {
-            (Some(store), Some(pos)) => {
+        // Before the first fix, preview the start of the route, if there is one.
+        let preview = || {
+            tracker.as_ref().map(|t| {
+                let (pos, heading) = t.route().at(0.0);
+                (pos, heading as f64)
+            })
+        };
+        let view_at = position.map(|p| (p, bearing)).or_else(preview);
+        let draw_map = |fb: &mut Framebuffer, area| match (maps.as_mut(), view_at) {
+            (Some(store), Some((pos, heading))) => {
                 let view = Viewport::heading_up(
                     World::from_e7(pos.lat_e7, pos.lon_e7),
                     MAP_ZOOM,
-                    bearing,
+                    heading,
                     area,
                 );
                 let t = esp_hal::time::Instant::now();

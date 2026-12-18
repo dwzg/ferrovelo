@@ -37,10 +37,10 @@ use crate::board::expander;
 pub const BUS_CLOCK: Rate = Rate::from_mhz(20);
 /// The panel's maximum refresh rate is 85 Hz.
 const MIN_FRAME_TIME: Duration = Duration::from_micros(11_800);
-/// Gate clocks between the start pulse and the first visible row. The
-/// datasheet's gate timing figure suggests the gate turns on a few CKV after
-/// SPV. Calibrate with the test pattern: its top border must be the first row.
-pub const DEFAULT_GATE_LEAD_CLOCKS: u32 = 0;
+/// CKV clocks between the start pulse's edge and row 0. The datasheet: the
+/// first gate line turns on at the 5th CKV edge, counting the one that
+/// samples SPV; the row loop supplies the 5th.
+pub const DEFAULT_GATE_LEAD_CLOCKS: u32 = 3;
 /// VCOM magnitude in mV. Each panel has its own value printed on the flex
 /// cable; −1.6 V is typical for this panel batch.
 pub const DEFAULT_VCOM_MV: u16 = 1600;
@@ -95,6 +95,8 @@ pub struct Panel<'d, I2C> {
     /// Two-pixel action table for the current frame, and the LUT it was built from.
     pairs: &'d mut PairLut,
     pairs_for: Option<FrameLut>,
+    /// Bring-up: capture the control lines during the next update's first frame.
+    probe_next: bool,
 }
 
 impl<'d, I2C: I2c> Panel<'d, I2C> {
@@ -124,7 +126,13 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
             powered: false,
             pairs,
             pairs_for: None,
+            probe_next: false,
         }
+    }
+
+    /// Bring-up: log the control lines during the next update's first frame.
+    pub fn probe_next_update(&mut self) {
+        self.probe_next = true;
     }
 
     pub fn set_vcom_mv(&mut self, millivolts: u16) {
@@ -183,7 +191,15 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
             ])
             .map_err(Error::I2c)?;
         self.powered = true;
-        debug!("EPD powered in {} µs", start.elapsed().as_micros());
+        debug!(
+            "EPD powered in {} µs: PG={:#04x} ENABLE={:#04x} VCOM={} mV INT={:02x?} PCA in={:02x?}",
+            start.elapsed().as_micros(),
+            self.pmic.power_good()?,
+            self.pmic.enable()?,
+            self.pmic.vcom_mv()?,
+            self.pmic.take_faults()?,
+            self.pca.inputs().map_err(Error::I2c)?,
+        );
         Ok(())
     }
 
@@ -243,7 +259,17 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
                 self.pairs.fill(&lut);
                 self.pairs_for = Some(lut);
             }
+            let probing = frame == 0 && self.probe_next;
+            if probing {
+                crate::probe::arm();
+            }
             self.drive_frame(old, new, row_time)?;
+            if probing {
+                self.probe_next = false;
+                let (cap, cycles) = crate::probe::wait();
+                info!("first frame, pins STV CKV LE:");
+                crate::probe::log_changes(cap, cycles, &[45, 48, 42], 40);
+            }
             while frame_start.elapsed() < MIN_FRAME_TIME {}
             Ok(())
         });
@@ -328,23 +354,29 @@ impl<'d, I2C: I2c> Panel<'d, I2C> {
 
     /// Starts a gate scan: SPV low across one full CKV period, then lead-in clocks.
     fn start_gate_scan(&mut self) {
+        // ED047TC1 "CKV & SPV timing": SPV falls while CKV is high, stays low
+        // across one CKV low pulse, and rises again shortly after the next
+        // rising edge, while CKV is still high. That rising edge is edge 1;
+        // the first gate line turns on at edge 5.
         let p = &mut self.pins;
-        p.ckv.set_low();
-        p.stv.set_high();
+        p.ckv.set_high();
         self.delay.delay_micros(1);
         p.stv.set_low();
         self.delay.delay_micros(1);
-        p.ckv.set_high();
-        self.delay.delay_micros(1);
         p.ckv.set_low();
         self.delay.delay_micros(1);
+        p.ckv.set_high();
+        self.delay.delay_micros(1);
         p.stv.set_high();
+        self.delay.delay_micros(1);
         for _ in 0..self.gate_lead {
+            p.ckv.set_low();
             self.delay.delay_micros(1);
             p.ckv.set_high();
             self.delay.delay_micros(1);
-            p.ckv.set_low();
         }
+        // The row loop starts with CKV low; its first rising edge drives row 0.
+        p.ckv.set_low();
         self.delay.delay_micros(1);
     }
 }

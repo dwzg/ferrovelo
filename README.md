@@ -5,10 +5,9 @@ for the [LILYGO T5 E-Paper S3 Pro](https://wiki.lilygo.cc/get_started/en/E-Paper
 
 *ferrum* (iron, and therefore rust) + *vélo*.
 
-> **Status:** early bring-up. Firmware boots on the board: panel PMIC,
-> temperature, GNSS (L76K) and SD card work; image quality of the display
-> driver is still being checked, see [docs/bring-up.md](docs/bring-up.md).
-> Nothing rides yet.
+> **Status:** early bring-up. On the board: the display driver draws images
+> (grays still need calibrating), GNSS (L76K), SD card, maps and GPX routes
+> work; see [docs/bring-up.md](docs/bring-up.md). Not road-tested yet.
 
 ## Goals
 
