@@ -1,0 +1,16 @@
+[package]
+name = "ferrovelo-sim"
+description = "Desktop simulator: renders Ferrovelo screens through the real framebuffer code"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ferrovelo-core.workspace = true
+embedded-graphics.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+png.workspace = true

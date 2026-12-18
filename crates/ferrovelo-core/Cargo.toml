@@ -1,0 +1,12 @@
+[package]
+name = "ferrovelo-core"
+description = "Hardware-independent core of the Ferrovelo bike computer: framebuffer, geo math, UI"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+embedded-graphics.workspace = true
+libm.workspace = true

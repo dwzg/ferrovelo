@@ -1,0 +1,4 @@
+# Host crates build on stable. `firmware/` overrides this with the `esp` channel.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

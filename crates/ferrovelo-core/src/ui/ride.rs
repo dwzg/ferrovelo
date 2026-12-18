@@ -1,0 +1,199 @@
+//! The main ride screen: status bar, map viewport and ride values.
+
+use embedded_graphics::mono_font::{MonoTextStyle, ascii::FONT_10X20};
+use embedded_graphics::pixelcolor::Gray4;
+use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle, Triangle};
+use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
+
+use super::segment::{self, SegmentStyle};
+use crate::fmt_buf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GpsFix {
+    #[default]
+    None,
+    Fix2d,
+    Fix3d,
+}
+
+/// Everything the ride screen shows.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RideData {
+    /// Current speed in 0.1 km/h.
+    pub speed_dkmh: u16,
+    pub distance_m: u32,
+    pub moving_time_s: u32,
+    /// Local wall-clock time as (hours, minutes).
+    pub clock: (u8, u8),
+    pub battery_pct: u8,
+    pub gps: GpsFix,
+}
+
+const STATUS_H: i32 = 44;
+const MARGIN: i32 = 16;
+
+/// Draws the ride screen. Laid out for portrait (540×960) but adapts its width.
+pub fn draw<D>(target: &mut D, data: &RideData) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let size = target.bounding_box().size;
+    let (w, h) = (size.width as i32, size.height as i32);
+    target.clear(Gray4::WHITE)?;
+
+    let label = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
+    let thick = PrimitiveStyle::with_stroke(Gray4::BLACK, 3);
+
+    // Status bar.
+    let middle = TextStyleBuilder::new().baseline(Baseline::Middle);
+    let y = STATUS_H / 2;
+    let clock = fmt_buf!(8, "{:02}:{:02}", data.clock.0, data.clock.1);
+    Text::with_text_style(clock.as_str(), Point::new(MARGIN, y), label, middle.build())
+        .draw(target)?;
+    let gps = match data.gps {
+        GpsFix::None => "GPS --",
+        GpsFix::Fix2d => "GPS 2D",
+        GpsFix::Fix3d => "GPS 3D",
+    };
+    let centred = middle.alignment(Alignment::Center).build();
+    Text::with_text_style(gps, Point::new(w / 2, y), label, centred).draw(target)?;
+    let battery = fmt_buf!(8, "{}%", data.battery_pct);
+    let right = middle.alignment(Alignment::Right).build();
+    Text::with_text_style(battery.as_str(), Point::new(w - MARGIN, y), label, right)
+        .draw(target)?;
+    Line::new(Point::new(0, STATUS_H), Point::new(w, STATUS_H))
+        .into_styled(thick)
+        .draw(target)?;
+
+    // Portrait: map on top, values below. Landscape: map left, values right.
+    let content_top = STATUS_H + 2;
+    let portrait = h > w;
+    let map_side = if portrait { w } else { h - content_top };
+    let map = Rectangle::new(
+        Point::new(0, content_top),
+        Size::new(map_side as u32, map_side as u32),
+    );
+    let data_area = if portrait {
+        Rectangle::new(
+            Point::new(0, content_top + map_side + 2),
+            Size::new(w as u32, (h - content_top - map_side - 2).max(0) as u32),
+        )
+    } else {
+        Rectangle::new(
+            Point::new(map_side + 2, content_top),
+            Size::new((w - map_side - 2).max(0) as u32, (h - content_top) as u32),
+        )
+    };
+
+    draw_map_placeholder(target, &map)?;
+    let divider = if portrait {
+        Line::new(
+            Point::new(0, content_top + map_side),
+            Point::new(w, content_top + map_side),
+        )
+    } else {
+        Line::new(Point::new(map_side, content_top), Point::new(map_side, h))
+    };
+    divider.into_styled(thick).draw(target)?;
+    draw_values(target, &data_area, data)
+}
+
+/// Placeholder until the map renderer exists: light gray area with a heading marker.
+fn draw_map_placeholder<D>(target: &mut D, map: &Rectangle) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    map.into_styled(PrimitiveStyle::with_fill(Gray4::new(13)))
+        .draw(target)?;
+    let c = map.center();
+    Triangle::new(
+        c + Point::new(0, -28),
+        c + Point::new(-18, 22),
+        c + Point::new(18, 22),
+    )
+    .into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
+    .draw(target)
+}
+
+/// Speed as the largest value, then distance and moving time side by side.
+fn draw_values<D>(target: &mut D, area: &Rectangle, data: &RideData) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let label = MonoTextStyle::new(&FONT_10X20, Gray4::BLACK);
+    let top_left = TextStyleBuilder::new().baseline(Baseline::Top).build();
+    let thin = PrimitiveStyle::with_stroke(Gray4::BLACK, 2);
+    let (x0, top) = (area.top_left.x, area.top_left.y);
+    let (w, h) = (area.size.width as i32, area.size.height as i32);
+    if w < 4 * MARGIN || h < 4 * MARGIN {
+        return Ok(());
+    }
+
+    // Keep the speed clear of its "km/h" label (4 glyphs of FONT_10X20).
+    let label_w = MARGIN + 4 * 10;
+    // The digit height is limited by both the area height and the width of "88.8".
+    let speed = fmt_buf!(8, "{}.{}", data.speed_dkmh / 10, data.speed_dkmh % 10);
+    let mut speed_style = SegmentStyle::with_height((h * 45 / 100) as u32, Gray4::BLACK);
+    while speed_style.height > 20
+        && speed_style.text_width("88.8") as i32 > w - label_w - 3 * MARGIN
+    {
+        speed_style = SegmentStyle::with_height(speed_style.height * 9 / 10, Gray4::BLACK);
+    }
+    let speed_w = speed_style.text_width(speed.as_str()) as i32;
+    let speed_top = top + MARGIN;
+    segment::draw(
+        target,
+        speed.as_str(),
+        Point::new(x0 + label_w + (w - label_w - speed_w) / 2, speed_top),
+        &speed_style,
+    )?;
+    Text::with_text_style("km/h", Point::new(x0 + MARGIN, speed_top), label, top_left)
+        .draw(target)?;
+
+    let field_top = speed_top + speed_style.height as i32 + MARGIN;
+    let bottom = top + h;
+    Line::new(Point::new(x0, field_top), Point::new(x0 + w, field_top))
+        .into_styled(thin)
+        .draw(target)?;
+    Line::new(
+        Point::new(x0 + w / 2, field_top),
+        Point::new(x0 + w / 2, bottom),
+    )
+    .into_styled(thin)
+    .draw(target)?;
+
+    let km = data.distance_m / 1000;
+    let dist = fmt_buf!(12, "{}.{}", km, (data.distance_m % 1000) / 100);
+    let mins = data.moving_time_s / 60;
+    let time = fmt_buf!(12, "{}:{:02}", mins / 60, mins % 60);
+
+    let value_top = field_top + 2 * MARGIN + 20;
+    let half = w / 2;
+    let mut field_style =
+        SegmentStyle::with_height(((bottom - value_top - MARGIN).max(0)) as u32, Gray4::BLACK);
+    while field_style.height > 12 && field_style.text_width("888.8") as i32 > half - 2 * MARGIN {
+        field_style = SegmentStyle::with_height(field_style.height * 9 / 10, Gray4::BLACK);
+    }
+    for (i, (value, unit)) in [(dist.as_str(), "km"), (time.as_str(), "h:mm")]
+        .into_iter()
+        .enumerate()
+    {
+        let fx = x0 + i as i32 * half;
+        Text::with_text_style(
+            unit,
+            Point::new(fx + MARGIN, field_top + MARGIN),
+            label,
+            top_left,
+        )
+        .draw(target)?;
+        let vw = field_style.text_width(value) as i32;
+        segment::draw(
+            target,
+            value,
+            Point::new(fx + (half - vw) / 2, value_top),
+            &field_style,
+        )?;
+    }
+    Ok(())
+}

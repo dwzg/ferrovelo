@@ -1,0 +1,82 @@
+# Ferrovelo
+
+An open-source bike computer with offline maps and navigation, written in Rust
+for the [LILYGO T5 E-Paper S3 Pro](https://wiki.lilygo.cc/get_started/en/E-Paper/T5-E-Paper-S3-Pro/T5-E-Paper-S3-Pro.html).
+
+*ferrum* (iron, and therefore rust) + *vélo*.
+
+> **Status:** early bring-up. Nothing rides yet.
+
+## Goals
+
+- Offline vector maps for all of Europe on the SD card, rendered on the device
+  and rotated to your heading.
+- Turn-by-turn route following for GPX routes, with off-route detection.
+- Ride recording to FIT, with Bluetooth LE heart-rate, power and cadence sensors.
+- Long battery life through e-paper partial refresh and aggressive sleep.
+- No phone needed during a ride. A native companion app may come later.
+- Bare-metal Rust from the panel driver up (`esp-hal` + Embassy), MIT licensed.
+
+## Hardware
+
+| Part | Chip |
+|---|---|
+| SoC | ESP32-S3 (WROOM-1 N16R8: 16 MB flash, 8 MB octal PSRAM) |
+| Display | 4.7" ED047TC1 e-paper, 960×540, 16 gray levels, 8-bit parallel bus |
+| Display power | TPS651851 |
+| Touch | GT911 |
+| GNSS | u-blox MIA-M10Q |
+| Charger / fuel gauge | BQ25896 / BQ27220, 1500 mAh battery |
+| RTC | PCF8563 |
+| Storage | microSD |
+| Radio | Wi-Fi, BLE 5, SX1262 LoRa (unused) |
+
+The display driver is written from the datasheets rather than ported from
+`epdiy`, so the whole project stays MIT licensed.
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `crates/ferrovelo-core` | `no_std` core: framebuffer, geo math, UI screens |
+| `crates/ferrovelo-map` | The `.fvm` offline map format: `no_std` reader, `std` writer |
+| `sim` | Desktop simulator: renders screens through the real framebuffer to PNG |
+| `tools/mapgen` | Converts OpenStreetMap extracts into `.fvm` files |
+| `firmware` | ESP32-S3 firmware (separate workspace, `esp` toolchain) |
+| `docs` | Design notes, including the [map format](docs/map-format.md) |
+
+## Building
+
+Host crates (stable Rust):
+
+```sh
+cargo test --workspace --all-features
+cargo run -p ferrovelo-sim            # writes sim/out/ride.png
+cargo run -p ferrovelo-sim -- --landscape -o sim/out/ride-landscape.png
+```
+
+Firmware (needs [`espup`](https://github.com/esp-rs/espup) and
+[`espflash`](https://github.com/esp-rs/espflash)):
+
+```sh
+espup install --targets esp32s3
+source ~/export-esp.sh
+cd firmware
+cargo run --release                   # builds, flashes and opens the monitor
+```
+
+## Roadmap
+
+1. **Bring-up:** Embassy, PSRAM, I2C peripherals (IO expander, display PMIC,
+   fuel gauge, touch, RTC).
+2. **Display driver:** LCD_CAM i8080 DMA to the panel, own waveforms, full and
+   partial refresh, fast 1-bit mode for map panning.
+3. **GNSS and SD:** UBX configuration of the M10, position logging to SD.
+4. **Maps:** `mapgen` for Europe, on-device renderer with rotation.
+5. **Navigation:** GPX routes, map matching, off-route detection, turn cues.
+6. **Recording and sensors:** FIT files, BLE sensors, power management.
+
+## License
+
+[MIT](LICENSE). Map data © OpenStreetMap contributors, available under the
+[ODbL](https://www.openstreetmap.org/copyright).

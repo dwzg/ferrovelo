@@ -1,0 +1,15 @@
+[package]
+name = "ferrovelo-map"
+description = "The Ferrovelo offline map format: no_std reader, std writer"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+std = []
+
+[dependencies]
+libm.workspace = true

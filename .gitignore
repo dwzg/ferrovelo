@@ -1,0 +1,13 @@
+target/
+**/*.rs.bk
+*.pdb
+**/.DS_Store
+.vscode/
+.zed/
+.helix/
+.idea/
+
+# Simulator output and map data
+/sim/out/
+*.osm.pbf
+*.fvmap

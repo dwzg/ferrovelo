@@ -1,0 +1,19 @@
+[package]
+name = "ferrovelo-mapgen"
+description = "Converts OpenStreetMap extracts into Ferrovelo map files"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "mapgen"
+path = "src/main.rs"
+
+[dependencies]
+ferrovelo-map = { workspace = true, features = ["std"] }
+anyhow.workspace = true
+clap.workspace = true
+osmpbf.workspace = true

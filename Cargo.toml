@@ -1,0 +1,24 @@
+# Host-side workspace: portable core crates, the desktop simulator and the map
+# converter. The firmware lives in `firmware/` as its own workspace because it
+# needs the `esp` (Xtensa) toolchain and `build-std`.
+[workspace]
+resolver = "3"
+members = ["crates/ferrovelo-core", "crates/ferrovelo-map", "sim", "tools/mapgen"]
+exclude = ["firmware"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/dwzg/ferrovelo"
+version = "0.1.0"
+rust-version = "1.95"
+
+[workspace.dependencies]
+ferrovelo-core = { path = "crates/ferrovelo-core" }
+ferrovelo-map = { path = "crates/ferrovelo-map" }
+embedded-graphics = "0.8.2"
+libm = "0.2"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+png = "0.18"
+osmpbf = "0.3.8"
