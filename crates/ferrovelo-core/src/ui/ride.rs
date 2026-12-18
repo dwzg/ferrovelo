@@ -150,21 +150,25 @@ where
     D: DrawTarget<Color = Gray4>,
 {
     use super::group::Call;
-    let (text, fg, bg) = match call {
-        Call::Sos => (
-            "SOS SENT - hold button 3 s to end",
-            Gray4::WHITE,
-            Gray4::BLACK,
-        ),
-        Call::Wait => (
-            "ASKED TO WAIT - press to take back",
-            Gray4::BLACK,
-            Gray4::new(11),
-        ),
+    // Black and white only: partial updates move pixels between those
+    // cleanly, while gray levels reached from black or white drift.
+    let text = match call {
+        Call::Sos => "SOS SENT - hold button 3 s to end",
+        Call::Wait => "ASKED TO WAIT - press to take back",
     };
-    Rectangle::new(Point::zero(), Size::new(w as u32, STATUS_H as u32))
-        .into_styled(PrimitiveStyle::with_fill(bg))
+    let bar = Rectangle::new(Point::zero(), Size::new(w as u32, STATUS_H as u32));
+    bar.into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
         .draw(target)?;
+    let fg = match call {
+        Call::Sos => Gray4::WHITE,
+        Call::Wait => {
+            // A white bar in a thick black frame.
+            bar.offset(-6)
+                .into_styled(PrimitiveStyle::with_fill(Gray4::WHITE))
+                .draw(target)?;
+            Gray4::BLACK
+        }
+    };
     let centred = TextStyleBuilder::new()
         .alignment(Alignment::Center)
         .baseline(Baseline::Middle)

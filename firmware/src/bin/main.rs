@@ -581,6 +581,11 @@ async fn main(spawner: Spawner) -> ! {
             power::deep_sleep(boot_button, p.LPWR);
         }
         let redraw = ticks.is_multiple_of(REDRAW_SECS) || call_changed;
+        // A new call gets a full update: it clears what the status bar
+        // leaves behind, and the flash shows the press was taken.
+        if call_changed {
+            partials = 0;
+        }
         call_changed = false;
         ticks += 1;
         if !redraw {
