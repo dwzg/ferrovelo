@@ -220,3 +220,123 @@ where
     }
     Ok(())
 }
+
+/// Rulers along all four edges, in portrait pixels, to find where the
+/// buttons sit beside the screen; touches are marked with [`draw_touch`].
+pub fn draw_ruler<D>(target: &mut D) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    use super::font::{self, Align, VAlign};
+    use super::kit;
+    let area = target.bounding_box();
+    let (w, h) = (area.size.width as i32, area.size.height as i32);
+    target.clear(Gray4::WHITE)?;
+    let black = Gray4::BLACK;
+    let tick = |t: i32| match t % 100 {
+        0 => 40,
+        50 => 22,
+        _ => 10,
+    };
+    for y in (0..h).step_by(10) {
+        let l = tick(y);
+        kit::fill(
+            target,
+            Rectangle::new(Point::new(0, y), Size::new(l as u32, 2)),
+            black,
+        )?;
+        kit::fill(
+            target,
+            Rectangle::new(Point::new(w - l, y), Size::new(l as u32, 2)),
+            black,
+        )?;
+        if y % 100 == 0 && y > 0 && y < h - 100 {
+            let n = fmt_buf!(6, "{}", y);
+            kit::label(
+                target,
+                n.as_str(),
+                Point::new(46, y - 13),
+                Align::Left,
+                black,
+            )?;
+            kit::label(
+                target,
+                n.as_str(),
+                Point::new(w - 46, y - 13),
+                Align::Right,
+                black,
+            )?;
+        }
+    }
+    for x in (0..w).step_by(10) {
+        let l = tick(x);
+        kit::fill(
+            target,
+            Rectangle::new(Point::new(x, 0), Size::new(2, l as u32)),
+            black,
+        )?;
+        kit::fill(
+            target,
+            Rectangle::new(Point::new(x, h - l), Size::new(2, l as u32)),
+            black,
+        )?;
+        if x % 100 == 0 && x > 100 && x < w - 100 {
+            let n = fmt_buf!(6, "{}", x);
+            kit::label(target, n.as_str(), Point::new(x, 50), Align::Center, black)?;
+            kit::label(
+                target,
+                n.as_str(),
+                Point::new(x, h - 76),
+                Align::Center,
+                black,
+            )?;
+        }
+    }
+    let c = w / 2;
+    for (i, line) in [
+        "WHERE ARE",
+        "BOOT AND IO48?",
+        "READ THE NUMBER",
+        "BESIDE EACH ONE",
+        "",
+        "TAP ANYWHERE:",
+        "A CROSS SHOULD",
+        "SHOW UNDER",
+        "YOUR FINGER",
+    ]
+    .iter()
+    .enumerate()
+    {
+        font::LABEL.draw(
+            target,
+            line,
+            Point::new(c, 330 + i as i32 * 40),
+            Align::Center,
+            VAlign::Baseline,
+            black,
+        )?;
+    }
+    Ok(())
+}
+
+/// A cross where the screen was touched, with its coordinates.
+pub fn draw_touch<D>(target: &mut D, at: Point) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    use super::font::Align;
+    use super::kit;
+    let black = Gray4::BLACK;
+    kit::fill(target, Rectangle::with_center(at, Size::new(60, 4)), black)?;
+    kit::fill(target, Rectangle::with_center(at, Size::new(4, 60)), black)?;
+    let n = fmt_buf!(12, "{},{}", at.x, at.y);
+    let w = target.bounding_box().size.width as i32;
+    let align = if at.x > w / 2 {
+        Align::Right
+    } else {
+        Align::Left
+    };
+    let dx = if at.x > w / 2 { -10 } else { 10 };
+    kit::label(target, n.as_str(), at + Point::new(dx, 10), align, black)?;
+    Ok(())
+}

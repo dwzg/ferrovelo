@@ -168,39 +168,31 @@ urgent wins:
   that this is not a live screen, and it shows since when it has been
   asleep, the last ride and the battery.
 
-## Buttons
+## Buttons and touch
 
-The UI uses the two buttons on the left side, by the names printed on the
-board: **BOOT** and **IO48** next to it. Hints on screen show the name as
-a key cap and what it does. PWR and RST on the right side are left to the
-board: RST restarts it (the ride files are complete after every write, so
-at most the last 30 s are lost).
+Each input has one job. The UI uses the two buttons on the left side, by
+the names printed on the board, and the touch screen only where the bike
+is standing still. PWR and RST on the right side are left to the board.
 
-BOOT has three gestures (`flow.rs`). A short press, a hold of 1–3 s
-(acts on release), and a hold of 3 s (acts as soon as it is long enough,
-so you know when to let go):
-
-| Screen | BOOT press | BOOT hold 1 s | BOOT hold 3 s |
-|---|---|---|---|
-| Ready | ride pages | start the ride | sleep |
-| Riding | next page | pause | pause |
-| Paused | next page | resume | save and end |
-| Ride saved | ready screen | resume (for 10 min) | sleep |
-| SOS received | seen | seen | seen |
+| Input | Does |
+|---|---|
+| **BOOT** press | the next page; from the ready screen, the ride pages; from the summary, back to ready. Also wakes the board |
+| **IO48** press | start, pause, resume (and resume a ride just saved) |
+| **IO48** hold 3 s | while paused: save and end; acts at 3 s, so you know when to let go |
+| either button | "seen" on another rider's SOS; cancels the SOS countdown |
+| **touch** | buttons on the ready screen (START), the paused drawer (RESUME, SAVE & END) and the summary (RESUME, DONE); each names the key that does the same. None on the ride pages while riding |
+| **touch** the bottom band (group ride) | "wait for me" on or off; hold 3 s for the SOS countdown (5 s, a tap or press cancels it), hold 3 s again to end the SOS |
 
 A ride also starts by itself when you ride off. Pausing stops recording
-points: the gap counts neither as distance nor as riding time.
+points: the gap counts neither as distance nor as riding time. There is no
+sleep gesture: the board sleeps by itself 5 minutes after a ride is saved
+(the time it can still be resumed), after 15 minutes without input with no
+ride going, and after 30 minutes without moving on the battery.
 
-<img src="ui/data-paused.png" width="200" alt="Paused">
+<img src="ui/ready.png" width="200" alt="Ready"> <img src="ui/data-paused.png" width="200" alt="Paused"> <img src="ui/summary.png" width="200" alt="Ride saved">
 
-| IO48 (group ride) | |
-|---|---|
-| press | "wait for me" on, or off again; it expires after 5 min |
-| hold 3 s | the SOS countdown (5 s); a new press of either button cancels it, else SOS goes out |
-| hold 3 s during SOS | ends the SOS |
-
-Touch is unused for now. It is planned for setup while stopped, and is
-locked while moving.
+Diagnostics: hold IO48 while pressing RST for rulers along the edges and a
+cross wherever the screen is touched.
 
 ## Refresh policy
 
@@ -216,7 +208,10 @@ locked while moving.
 
 ## Not built yet
 
-- A "keep holding" fill bar while BOOT is held.
+- Tabs on the screen edge beside BOOT and IO48 that say what each does
+  now, like an e-reader's (needs the button positions measured).
+- A "keep holding" fill bar while IO48 is held.
+- Touch setup before the ride: choosing the route, pairing sensors.
 - Climb detection that fills `RideData::climb`. That needs elevation along
   the route.
 - Street names for turns. That needs matching the route to the map.

@@ -11,6 +11,7 @@ use super::font::{self, Align, VAlign};
 use super::group::Call;
 use super::kit::{self, Button, MARGIN, RULE};
 use super::nav::{self, NavPanel, TurnIcon};
+use crate::flow::Target;
 use crate::fmt_buf;
 
 /// A climb in progress, as the drawer shows it.
@@ -338,6 +339,24 @@ where
     Ok(())
 }
 
+/// The touch buttons of the paused drawer, in the bottom band `area`.
+pub fn paused_buttons(area: Rectangle) -> [(Rectangle, Target); 2] {
+    let top = area.top_left.y + 78;
+    let gap = 16;
+    let w = (area.size.width as i32 - 2 * MARGIN - gap) / 2;
+    let size = Size::new(w as u32, 122);
+    [
+        (
+            Rectangle::new(Point::new(MARGIN, top), size),
+            Target::Resume,
+        ),
+        (
+            Rectangle::new(Point::new(MARGIN + w + gap, top), size),
+            Target::SaveAndEnd,
+        ),
+    ]
+}
+
 fn paused<D>(target: &mut D, area: Rectangle) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
@@ -349,29 +368,27 @@ where
         2,
     )?;
     rule(target, area)?;
-    font::MEDIUM.draw(
+    font::TEXT.draw(
         target,
         "PAUSED",
-        Point::new(x + MARGIN, y + 96),
+        Point::new(x + MARGIN, y + 62),
         Align::Left,
         VAlign::Baseline,
         Gray4::BLACK,
     )?;
-    let hx = x + MARGIN;
-    kit::button_hint(
+    let [(resume, _), (end, _)] = paused_buttons(area);
+    kit::touch_button(
         target,
-        Button::Boot,
-        "hold to resume",
-        Point::new(hx, y + 124),
-        Align::Left,
-        false,
+        resume,
+        "RESUME",
+        Some((Button::Io48, "press")),
+        true,
     )?;
-    kit::button_hint(
+    kit::touch_button(
         target,
-        Button::Boot,
-        "hold 3 s to save and end",
-        Point::new(hx, y + 166),
-        Align::Left,
+        end,
+        "SAVE & END",
+        Some((Button::Io48, "hold 3 s")),
         false,
     )
 }
@@ -389,7 +406,7 @@ where
                 Gray4::WHITE,
                 "SOS SENT",
                 "The group sees where you are",
-                "hold 3 s to end",
+                "hold here 3 s to end",
             )
         }
         Call::Wait => {
@@ -398,7 +415,7 @@ where
                 Gray4::BLACK,
                 "WAIT SENT",
                 "The group is asked to wait",
-                "press to take back",
+                "here to take back",
             )
         }
     };
@@ -420,7 +437,7 @@ where
     )?;
     kit::button_hint(
         target,
-        Button::Io48,
+        Button::Touch,
         hint,
         Point::new(x + w / 2, y + 166),
         Align::Center,
@@ -474,19 +491,12 @@ where
     font::TEXT.draw(
         target,
         line.as_str(),
-        Point::new(c, y + 142),
+        Point::new(c, y + 150),
         Align::Center,
         VAlign::Baseline,
         white,
     )?;
-    kit::button_hint(
-        target,
-        Button::Boot,
-        "show",
-        Point::new(c, y + 166),
-        Align::Center,
-        true,
-    )
+    Ok(())
 }
 
 fn rider_waits<D>(
@@ -518,19 +528,12 @@ where
     font::TEXT.draw(
         target,
         line.as_str(),
-        Point::new(x + w / 2, y + 142),
+        Point::new(x + w / 2, y + 150),
         Align::Center,
         VAlign::Baseline,
         Gray4::BLACK,
     )?;
-    kit::button_hint(
-        target,
-        Button::Boot,
-        "seen",
-        Point::new(x + w / 2, y + 166),
-        Align::Center,
-        false,
-    )
+    Ok(())
 }
 
 #[cfg(test)]

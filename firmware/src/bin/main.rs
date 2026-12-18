@@ -13,6 +13,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
+use embedded_graphics::prelude::{Point, Size};
+use embedded_graphics::primitives::Rectangle;
 use embedded_hal_bus::i2c::RefCellDevice;
 use embedded_sdmmc::SdCard;
 use embedded_sdmmc::sdcard::spi::AcquireOpts;
@@ -31,7 +33,7 @@ use esp_hal::timer::timg::TimerGroup;
 use esp_rtos::embassy::InterruptExecutor;
 use ferrovelo_core::epd::PairLut;
 use ferrovelo_core::epd::{UpdateMode, UpdatePlan, Waveform};
-use ferrovelo_core::flow::{Action, Flow, Screen};
+use ferrovelo_core::flow::{Action, Flow, Screen, Target};
 use ferrovelo_core::fmt_buf;
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::geo::LatLon;
@@ -40,7 +42,8 @@ use ferrovelo_core::record::{Log, MOVING_MPS, Recorder, Sample};
 use ferrovelo_core::sensors::Paired;
 use ferrovelo_core::time::Zone;
 use ferrovelo_core::ui::Name;
-use ferrovelo_core::ui::kit::Status;
+use ferrovelo_core::ui::drawer;
+use ferrovelo_core::ui::kit::{self, Status};
 use ferrovelo_core::ui::ride::{self, GpsFix, Page, RideData};
 use ferrovelo_core::ui::screens::{self, Check, ReadyItem};
 use ferrovelo_core::ui::sleep::{self, RideSummary, SleepScreen};
@@ -52,7 +55,7 @@ use ferrovelo_firmware::board::{expander, i2c_addr};
 use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
 use ferrovelo_firmware::ride::RideFiles;
 use ferrovelo_firmware::storage::{self, MapStore};
-use ferrovelo_firmware::{gnss, sensors};
+use ferrovelo_firmware::{gnss, sensors, touch};
 use ferrovelo_firmware::{group, lora, power, spi};
 use ferrovelo_nav::{Route, Tracker, gpx};
 use ferrovelo_render::Renderer;
@@ -386,6 +389,26 @@ async fn main(spawner: Spawner) -> ! {
     }
 
     let mut gauge = Bq27220::new(RefCellDevice::new(&i2c));
+    let mut touch = touch::Touch::new(RefCellDevice::new(&i2c), p.GPIO9, p.GPIO3).await;
+    // Diagnostics: IO48 held at start shows rulers to find the buttons
+    // and marks touches. Leave with RST.
+    if panel.expander().get(expander::BUTTON) == Ok(false) {
+        info!("ruler screen");
+        test_pattern::draw_ruler(&mut Framebuffer::new(&mut next, Rotation::Portrait)).unwrap();
+        show(&mut panel, &mut shown, &next, UpdateMode::Full, waveform);
+        let mut down = false;
+        loop {
+            Timer::after(Duration::from_millis(30)).await;
+            let at = touch.as_mut().and_then(|t| t.at());
+            if let (Some(p), false) = (at, down) {
+                info!("touch at {p:?}");
+                test_pattern::draw_touch(&mut Framebuffer::new(&mut next, Rotation::Portrait), p)
+                    .unwrap();
+                show(&mut panel, &mut shown, &next, UpdateMode::Partial, waveform);
+            }
+            down = at.is_some();
+        }
+    }
     let mut battery = gauge
         .battery()
         .inspect(|b| info!("battery: {b:?}"))
@@ -423,26 +446,28 @@ async fn main(spawner: Spawner) -> ! {
     let mut profile = Profile::default();
     let demo_start = esp_hal::time::Instant::now();
     let mut last_view: Option<(LatLon, f64)> = None;
-    // BOOT: see `flow` for what it does; a press also wakes the
-    // board (see `power`). Armed only once seen released, so the wake press
+    // BOOT and IO48: see `flow`. A BOOT press also wakes the board (see
+    // `power`), so BOOT is armed only once seen released: the wake press
     // does not count.
     let boot_button = Input::new(p.GPIO0, InputConfig::default().with_pull(Pull::Up));
-    let mut button_armed = false;
-    // A BOOT press that cancelled the SOS countdown: ignored until released.
-    let mut main_swallowed = false;
+    let mut boot_armed = false;
+    // A press that cancelled the SOS countdown: ignored until released.
+    let mut swallowed = false;
     let mut flow = Flow::new(in_group);
-    let mut go_to_sleep = false;
     let mut action = Action::None;
     let mut clock_known = false;
     let mut last_moving = 0u32;
     let mut last_drawn: Option<Shown> = None;
-    // IO48's calls to the group (wait, SOS).
+    // Calls to the group (wait, SOS), made by touching the drawer.
     let mut calls = ferrovelo_group::Calls::default();
     let mut call_changed = false;
+    // Where the current touch started and where it is now.
+    let mut touch_from: Option<Point> = None;
+    let mut touch_at: Option<Point> = None;
     loop {
         // The first pass draws at once; then one pass a second. Meanwhile
-        // the buttons are read every 50 ms, and what they change is drawn at
-        // once.
+        // the buttons and the touch screen are read every 50 ms, and what
+        // they change is drawn at once.
         if ticks > 0 {
             let tick_at = embassy_time::Instant::now() + Duration::from_secs(1);
             let countdown = calls.countdown(embassy_time::Instant::now().as_millis());
@@ -450,25 +475,68 @@ async fn main(spawner: Spawner) -> ! {
             {
                 Timer::after(Duration::from_millis(50)).await;
                 let now = embassy_time::Instant::now().as_millis();
-                let main = boot_button.is_low();
-                if !main {
-                    button_armed = true;
-                    main_swallowed = false;
-                }
-                if main && button_armed && !main_swallowed && calls.cancel_countdown() {
+                let boot = boot_button.is_low();
+                boot_armed |= !boot;
+                let boot = boot && boot_armed;
+                let io48 = panel.expander().get(expander::BUTTON) == Ok(false);
+                if (boot || io48) && !swallowed && calls.cancel_countdown() {
                     info!("SOS countdown cancelled");
-                    main_swallowed = true;
+                    swallowed = true;
                     call_changed = true;
                 }
-                if button_armed && !main_swallowed {
-                    action = flow.main_button(main, now);
-                    if action != Action::None {
-                        info!("BOOT: {action:?}");
+                swallowed &= boot || io48;
+                if !swallowed {
+                    for (name, a) in [
+                        ("BOOT", flow.boot(boot, now)),
+                        ("IO48", flow.io48(io48, now)),
+                    ] {
+                        if a != Action::None {
+                            info!("{name}: {a:?}");
+                            action = a;
+                        }
                     }
                 }
-                if in_group && let Ok(level) = panel.expander().get(expander::BUTTON) {
+                let at = touch.as_mut().and_then(|t| t.at());
+                match (touch_from, at) {
+                    (None, Some(p)) => {
+                        info!("touch at {p:?}");
+                        flow.activity(now);
+                        touch_from = Some(p);
+                    }
+                    (Some(from), None) => {
+                        // A tap: down and up on the same button.
+                        let target = |p: Point| {
+                            touch_targets(&flow, data.calling.is_some(), now)
+                                .into_iter()
+                                .flatten()
+                                .find(|(area, _)| area.contains(p))
+                                .map(|(_, t)| t)
+                        };
+                        if let Some(t) =
+                            target(from).filter(|&t| touch_at.and_then(target) == Some(t))
+                        {
+                            let a = flow.tap(t, now);
+                            info!("tap {t:?}: {a:?}");
+                            if a != Action::None {
+                                action = a;
+                            }
+                        }
+                        touch_from = None;
+                    }
+                    _ => {}
+                }
+                touch_at = at;
+                // A touch on the drawer calls the group (but not on the
+                // paused drawer, which has its own buttons); on the
+                // countdown, a touch anywhere cancels it.
+                if in_group {
+                    let drawer_calls =
+                        flow.screen() == Screen::Ride && (!flow.paused() || data.calling.is_some());
+                    let on_drawer = at.is_some_and(|p| {
+                        calls.countdown(now).is_some() || (drawer_calls && p.y >= kit::DRAWER_TOP)
+                    });
                     let before = (calls.current(now), calls.countdown(now));
-                    calls.button(!level, now);
+                    calls.button(on_drawer, now);
                     let after = (calls.current(now), calls.countdown(now));
                     if after != before {
                         info!("group ride: call {after:?}");
@@ -487,10 +555,12 @@ async fn main(spawner: Spawner) -> ! {
         let now_ms = embassy_time::Instant::now().as_millis();
 
         match core::mem::replace(&mut action, Action::None) {
-            Action::Pause => data.paused = true,
-            Action::Resume => data.paused = false,
+            Action::Start => {
+                if !recorder.recording() {
+                    recorder.arm();
+                }
+            }
             Action::End => {
-                data.paused = false;
                 if let Some(mut r) = ride.take() {
                     if let Some(store) = maps.as_ref() {
                         r.flush(store, recorder.stats());
@@ -506,11 +576,9 @@ async fn main(spawner: Spawner) -> ! {
                     recorder = rec;
                 }
             }
-            Action::Sleep => {
-                go_to_sleep = true;
-            }
-            Action::None | Action::Redraw | Action::Start => {}
+            Action::None | Action::Redraw | Action::Pause | Action::Resume => {}
         }
+        data.paused = flow.paused();
         if flow.screen() == Screen::Ready && flow.resume_left_min(now_ms).is_none() {
             // Past the resume window, the saved ride is closed for good.
             ended = None;
@@ -651,10 +719,7 @@ async fn main(spawner: Spawner) -> ! {
                     World::from_e7(me.lat_e7, me.lon_e7),
                     MAP_ZOOM,
                     bearing,
-                    embedded_graphics::primitives::Rectangle::new(
-                        embedded_graphics::prelude::Point::zero(),
-                        embedded_graphics::prelude::Size::new(540, 540),
-                    ),
+                    Rectangle::new(Point::zero(), Size::new(540, 540)),
                 )
                 .metres_per_pixel();
                 group::view(me, mpp as f32, bearing as f32)
@@ -671,8 +736,12 @@ async fn main(spawner: Spawner) -> ! {
         }
         let on_battery = battery.is_some_and(|b| b.average_ma < 0);
         let idle = on_battery && ticks - last_moving >= AUTO_SLEEP_SECS;
-        if go_to_sleep || idle {
-            info!("going to sleep ({})", if idle { "idle" } else { "button" });
+        let done = flow.sleep_due(now_ms);
+        if done || idle {
+            info!(
+                "going to sleep ({})",
+                if idle { "not moving" } else { "idle" }
+            );
             // The ride being recorded, else the one just saved.
             let last = match (ride.as_mut(), ended.as_ref()) {
                 (Some(r), _) => {
@@ -956,6 +1025,24 @@ async fn main(spawner: Spawner) -> ! {
         };
         show(&mut panel, &mut shown, &next, mode, waveform);
         partials = (partials + 1) % PARTIALS_PER_FULL;
+    }
+}
+
+/// The buttons on the touch screen as it is now. None on the ride pages
+/// while riding.
+fn touch_targets(flow: &Flow, calling: bool, now_ms: u64) -> [Option<(Rectangle, Target)>; 2] {
+    match flow.screen() {
+        Screen::Ready => [Some((screens::READY_START, Target::Start)), None],
+        // The paused drawer, unless the rider's own call covers it.
+        Screen::Ride if flow.paused() && !calling => {
+            let band = Rectangle::new(
+                Point::new(0, kit::DRAWER_TOP),
+                Size::new(540, (960 - kit::DRAWER_TOP) as u32),
+            );
+            drawer::paused_buttons(band).map(Some)
+        }
+        Screen::Summary => screens::summary_buttons(flow.resume_left_min(now_ms).is_some()),
+        _ => [None, None],
     }
 }
 

@@ -111,13 +111,14 @@ speed replaces the GNSS speed on screen. Without a sensor at hand,
 `tools/fake-sensor.py` makes a Linux laptop (BlueZ) act as a heart-rate
 strap and power meter.
 
-BOOT is the main button (see the [UI design](docs/ui-design.md#buttons)):
-a press turns the page, holding it for a second pauses or resumes, and
-holding it for 3 s while paused saves the ride and shows its summary. To
-switch the board off, hold BOOT for 3 s on the summary or the ready screen:
-it leaves a sleep screen with the last ride on the panel and goes into deep
-sleep; pressing BOOT wakes it. On the battery it also sleeps after 30
-minutes without moving, saving the ride first. (While it sleeps, flashing needs the
+Each button has one job (see the [UI design](docs/ui-design.md#buttons-and-touch)):
+BOOT turns the page, IO48 starts, pauses and resumes the ride, and holding
+IO48 for 3 s while paused saves it. Touch is for when you stand still: START
+on the ready screen, RESUME and SAVE & END while paused, RESUME and DONE on
+the summary. The board sleeps by itself (5 minutes after a ride is saved, 15
+minutes idle before one, 30 minutes without moving on the battery), leaving
+the last ride on the panel; pressing BOOT wakes it. (While it sleeps,
+flashing needs the
 bootloader: hold BOOT, press RST.)
 
 Group rides share every rider's position over LoRa, without phones or a
@@ -131,13 +132,13 @@ name ann
 ```
 
 Without the file the radio stays asleep. The board starts sending once
-GNSS has a fix (it needs GPS time). In a group ride the IO48 button calls
-the group: a short press asks the others to wait (for 5 minutes, or until
-pressed again); holding it for 3 seconds starts a 5-second SOS countdown,
-which a press of either button cancels, and then calls SOS (until held
-again). The call shows in the drawer at the bottom of the screen, so it is
+GNSS has a fix (it needs GPS time). In a group ride, touching the bottom band of
+the screen calls the group: a tap asks the others to wait (for 5 minutes,
+or until tapped again); holding it for 3 seconds starts a 5-second SOS
+countdown, which a tap or a button press cancels, and then calls SOS (until
+held again). The call shows in the drawer at the bottom of the screen, so it is
 clear what the others see. Another rider's SOS takes the whole screen, with
-an arrow towards them, until BOOT is pressed.
+an arrow towards them, until a button is pressed.
 Each board sends a 34-byte beacon every 10 s, in its own slot of the
 10-second frame, timed from GPS so the boards need not talk to agree on it;
 a slot is taken by listening for a free one, and riders who picked the same
@@ -180,7 +181,7 @@ cargo run --release                   # builds, flashes and opens the monitor
 7. **Group rides:** riders' positions over LoRa (SX1262) in GPS-timed slots,
    encrypted with a group key; riders shown on the map, regroup and SOS
    messages (radio, protocol, screen and `GROUP.TXT` done, sending checked
-   on one board, SOS and wait on IO48; next: a test with two
+   on one board, SOS and wait by touch; next: a test with two
    boards).
 8. **UI:** the [design](docs/ui-design.md) from a study of other bike
    computers: pages on BOOT, ranked fields, a drawer for turns, climbs and

@@ -1,39 +1,49 @@
-//! Which screen shows, and what BOOT does on it.
+//! Which screen shows, and what the buttons do on it.
 //!
-//! BOOT has three gestures, each with one meaning per
-//! screen (see `docs/ui-design.md`):
+//! Each button has one job (see `docs/ui-design.md`):
 //!
-//! | Screen  | press               | hold 1–3 s, released   | hold 3 s           |
-//! |---------|---------------------|------------------------|--------------------|
-//! | Ready   | ride pages          | start the ride         | sleep              |
-//! | Ride    | next page           | pause                  | pause              |
-//! | Paused  | next page           | resume                 | save and end       |
-//! | Summary | ready               | resume (if in time)    | sleep              |
+//! - **BOOT** turns the page. On the ready screen it shows the ride pages,
+//!   on the summary it goes back to the ready screen. It also wakes the
+//!   board.
+//! - **IO48** runs the ride. A press starts, pauses and resumes it (and
+//!   resumes a ride just saved). Held 3 s while paused, it saves and ends
+//!   it; the hold acts as soon as it is long enough, so the rider knows
+//!   when to let go.
 //!
-//! A press first acknowledges an alert if one is showing (another rider's
-//! SOS). The 3 s hold acts as soon as it is long enough, so the rider
-//! knows when to let go; the shorter hold acts on release.
+//! Either button acknowledges an alert (another rider's SOS). The board
+//! goes to sleep by itself: [`SUMMARY_SLEEP_MS`] after a ride is saved, or
+//! [`IDLE_SLEEP_MS`] after the last input with no ride going.
 
 use crate::ui::ride::Page;
 
-/// Hold at least this long for the "hold" gesture.
-pub const HOLD_MS: u64 = 1_000;
-/// Hold this long for the "long hold" gesture.
+/// Hold IO48 this long to save and end a paused ride.
 pub const LONG_HOLD_MS: u64 = 3_000;
-/// After saving, the ride can be resumed for this long.
-pub const RESUME_MS: u64 = 10 * 60 * 1000;
+/// After saving, the ride can be resumed for this long, and then the
+/// board sleeps.
+pub const SUMMARY_SLEEP_MS: u64 = 5 * 60 * 1000;
+/// With no ride going, the board sleeps this long after the last input.
+pub const IDLE_SLEEP_MS: u64 = 15 * 60 * 1000;
 /// Presses shorter than this are contact bounce.
 const BOUNCE_MS: u64 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Ready,
-    /// The ride pages (paused or not).
+    /// The ride pages, before, during or (paused) in a ride.
     Ride,
     /// After saving a ride.
     Summary,
     /// Another rider calls SOS: shown until acknowledged.
     SosReceived([u8; 3]),
+}
+
+/// Where the ride is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RideState {
+    /// No ride yet: it starts with IO48, or by riding off.
+    Idle,
+    Riding,
+    Paused,
 }
 
 /// What the firmware must do after an input.
@@ -42,7 +52,7 @@ pub enum Action {
     None,
     /// The screen or page changed: redraw in full.
     Redraw,
-    /// Start recording (if not started by moving already).
+    /// Start recording now, without waiting to ride off.
     Start,
     Pause,
     Resume,
@@ -50,7 +60,62 @@ pub enum Action {
     End,
     /// Reopen the ride that was just saved.
     ResumeEnded,
-    Sleep,
+}
+
+/// A button on the touch screen. There are none on the ride pages while
+/// riding: touch is for before, during a pause and after the ride.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Start,
+    Resume,
+    SaveAndEnd,
+    /// Resume the ride just saved.
+    ResumeEnded,
+    /// Leave the summary for the ready screen.
+    Done,
+}
+
+/// A press-or-hold button.
+#[derive(Clone, Copy, Debug, Default)]
+struct Key {
+    pressed_at: Option<u64>,
+    long_done: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gesture {
+    None,
+    /// Released before the long hold.
+    Press,
+    /// Held for [`LONG_HOLD_MS`]: reported once, while still held.
+    LongHold,
+}
+
+impl Key {
+    fn update(&mut self, pressed: bool, now_ms: u64) -> Gesture {
+        match (pressed, self.pressed_at) {
+            (true, None) => {
+                *self = Key {
+                    pressed_at: Some(now_ms),
+                    long_done: false,
+                };
+                Gesture::None
+            }
+            (true, Some(at)) if !self.long_done && now_ms - at >= LONG_HOLD_MS => {
+                self.long_done = true;
+                Gesture::LongHold
+            }
+            (false, Some(at)) => {
+                self.pressed_at = None;
+                if self.long_done || now_ms - at < BOUNCE_MS {
+                    Gesture::None
+                } else {
+                    Gesture::Press
+                }
+            }
+            _ => Gesture::None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -59,11 +124,12 @@ pub struct Flow {
     /// Where an acknowledged alert returns to.
     back: Screen,
     page: Page,
-    paused: bool,
+    ride: RideState,
     in_group: bool,
-    pressed_at: Option<u64>,
-    long_done: bool,
+    boot: Key,
+    io48: Key,
     ended_at: Option<u64>,
+    last_input: u64,
     /// Riders whose SOS was acknowledged, so it does not come back.
     acked: [Option<[u8; 3]>; 8],
 }
@@ -74,11 +140,12 @@ impl Flow {
             screen: Screen::Ready,
             back: Screen::Ready,
             page: Page::Data,
-            paused: false,
+            ride: RideState::Idle,
             in_group,
-            pressed_at: None,
-            long_done: false,
+            boot: Key::default(),
+            io48: Key::default(),
             ended_at: None,
+            last_input: 0,
             acked: [None; 8],
         }
     }
@@ -91,32 +158,50 @@ impl Flow {
         self.page
     }
 
+    pub fn ride(&self) -> RideState {
+        self.ride
+    }
+
     pub fn paused(&self) -> bool {
-        self.paused
+        self.ride == RideState::Paused
     }
 
     /// Whole minutes left to resume the saved ride, on the summary.
     pub fn resume_left_min(&self, now_ms: u64) -> Option<u8> {
         let ended = self.ended_at?;
-        let left = (ended + RESUME_MS).checked_sub(now_ms)?;
+        let left = (ended + SUMMARY_SLEEP_MS)
+            .checked_sub(now_ms)
+            .filter(|&ms| ms > 0)?;
         Some(left.div_ceil(60_000) as u8)
     }
 
-    /// How long BOOT has been held, for a "keep holding" bar.
-    pub fn held_ms(&self, now_ms: u64) -> Option<u64> {
-        self.pressed_at
-            .filter(|_| !self.long_done)
-            .map(|t| now_ms.saturating_sub(t))
+    /// Whether the board should go to sleep now.
+    pub fn sleep_due(&self, now_ms: u64) -> bool {
+        match (self.screen, self.ride) {
+            (Screen::Summary, _) => self.resume_left_min(now_ms).is_none(),
+            (Screen::Ready | Screen::Ride, RideState::Idle) => {
+                now_ms.saturating_sub(self.last_input) >= IDLE_SLEEP_MS
+            }
+            _ => false,
+        }
     }
 
-    /// The ride started by itself (the bike moved): leave the ready screen.
+    /// Some other input (a touch) that counts as using the board.
+    pub fn activity(&mut self, now_ms: u64) {
+        self.last_input = now_ms;
+    }
+
+    /// The ride started by itself (the bike moved): leave the ready screen
+    /// or the summary of the last ride.
     pub fn ride_started(&mut self) -> Action {
+        self.ride = RideState::Riding;
+        self.ended_at = None;
         match (self.screen, self.back) {
-            (Screen::Ready, _) => {
+            (Screen::Ready | Screen::Summary, _) => {
                 self.screen = Screen::Ride;
                 Action::Redraw
             }
-            (Screen::SosReceived(_), Screen::Ready) => {
+            (Screen::SosReceived(_), Screen::Ready | Screen::Summary) => {
                 self.back = Screen::Ride;
                 Action::None
             }
@@ -151,43 +236,16 @@ impl Flow {
         }
     }
 
-    /// BOOT's state at `now_ms`; call on every change and every 50 ms or
-    /// so while held.
-    pub fn main_button(&mut self, pressed: bool, now_ms: u64) -> Action {
-        match (pressed, self.pressed_at) {
-            (true, None) => {
-                self.pressed_at = Some(now_ms);
-                self.long_done = false;
-                Action::None
-            }
-            (true, Some(at)) if !self.long_done && now_ms - at >= LONG_HOLD_MS => {
-                self.long_done = true;
-                self.long_hold(now_ms)
-            }
-            (true, Some(_)) => Action::None,
-            (false, Some(at)) => {
-                self.pressed_at = None;
-                let held = now_ms - at;
-                if self.long_done || held < BOUNCE_MS {
-                    Action::None
-                } else if held >= HOLD_MS {
-                    self.hold(now_ms)
-                } else {
-                    self.press()
-                }
-            }
-            (false, None) => Action::None,
+    /// BOOT's state at `now_ms`; call every 50 ms or so.
+    pub fn boot(&mut self, pressed: bool, now_ms: u64) -> Action {
+        if pressed {
+            self.last_input = now_ms;
         }
-    }
-
-    fn press(&mut self) -> Action {
+        if self.boot.update(pressed, now_ms) != Gesture::Press {
+            return Action::None;
+        }
         match self.screen {
-            Screen::SosReceived(name) => {
-                if let Some(slot) = self.acked.iter_mut().find(|a| a.is_none()) {
-                    *slot = Some(name);
-                }
-                self.screen = self.back;
-            }
+            Screen::SosReceived(name) => self.acknowledge(name),
             Screen::Ready => self.screen = Screen::Ride,
             Screen::Ride => self.page = self.page.next(self.in_group),
             Screen::Summary => {
@@ -198,48 +256,84 @@ impl Flow {
         Action::Redraw
     }
 
-    fn hold(&mut self, now_ms: u64) -> Action {
-        match self.screen {
-            Screen::Ready => {
-                self.screen = Screen::Ride;
-                Action::Start
-            }
-            Screen::Ride if self.paused => {
-                self.paused = false;
-                Action::Resume
-            }
-            Screen::Ride => {
-                self.paused = true;
-                Action::Pause
-            }
-            Screen::Summary if self.resume_left_min(now_ms).is_some() => {
-                self.screen = Screen::Ride;
-                self.ended_at = None;
-                Action::ResumeEnded
-            }
-            Screen::Summary => {
-                self.screen = Screen::Ready;
+    /// IO48's state at `now_ms`; call every 50 ms or so.
+    pub fn io48(&mut self, pressed: bool, now_ms: u64) -> Action {
+        if pressed {
+            self.last_input = now_ms;
+        }
+        let gesture = self.io48.update(pressed, now_ms);
+        if gesture == Gesture::None {
+            return Action::None;
+        }
+        match (self.screen, self.ride, gesture) {
+            (Screen::SosReceived(name), ..) => {
+                self.acknowledge(name);
                 Action::Redraw
             }
-            Screen::SosReceived(_) => self.press(),
+            (Screen::Ready | Screen::Ride, RideState::Idle, _) => {
+                self.screen = Screen::Ride;
+                self.ride = RideState::Riding;
+                Action::Start
+            }
+            (Screen::Ride, RideState::Riding, _) => {
+                self.ride = RideState::Paused;
+                Action::Pause
+            }
+            (Screen::Ride, RideState::Paused, Gesture::Press) => {
+                self.ride = RideState::Riding;
+                Action::Resume
+            }
+            (Screen::Ride, RideState::Paused, _) => self.end(now_ms),
+            (Screen::Summary, ..) if self.resume_left_min(now_ms).is_some() => self.resume_ended(),
+            _ => Action::None,
         }
     }
 
-    fn long_hold(&mut self, now_ms: u64) -> Action {
-        match self.screen {
-            Screen::Ready | Screen::Summary => Action::Sleep,
-            Screen::Ride if self.paused => {
-                self.paused = false;
-                self.screen = Screen::Summary;
-                self.ended_at = Some(now_ms);
-                Action::End
+    /// A button on the touch screen was tapped.
+    pub fn tap(&mut self, target: Target, now_ms: u64) -> Action {
+        self.last_input = now_ms;
+        match (target, self.screen, self.ride) {
+            (Target::Start, Screen::Ready | Screen::Ride, RideState::Idle) => {
+                self.screen = Screen::Ride;
+                self.ride = RideState::Riding;
+                Action::Start
             }
-            Screen::Ride => {
-                self.paused = true;
-                Action::Pause
+            (Target::Resume, Screen::Ride, RideState::Paused) => {
+                self.ride = RideState::Riding;
+                Action::Resume
             }
-            Screen::SosReceived(_) => self.press(),
+            (Target::SaveAndEnd, Screen::Ride, RideState::Paused) => self.end(now_ms),
+            (Target::ResumeEnded, Screen::Summary, _) if self.resume_left_min(now_ms).is_some() => {
+                self.resume_ended()
+            }
+            (Target::Done, Screen::Summary, _) => {
+                self.screen = Screen::Ready;
+                self.ended_at = None;
+                Action::Redraw
+            }
+            _ => Action::None,
         }
+    }
+
+    fn end(&mut self, now_ms: u64) -> Action {
+        self.ride = RideState::Idle;
+        self.screen = Screen::Summary;
+        self.ended_at = Some(now_ms);
+        Action::End
+    }
+
+    fn resume_ended(&mut self) -> Action {
+        self.screen = Screen::Ride;
+        self.ride = RideState::Riding;
+        self.ended_at = None;
+        Action::ResumeEnded
+    }
+
+    fn acknowledge(&mut self, name: [u8; 3]) {
+        if let Some(slot) = self.acked.iter_mut().find(|a| a.is_none()) {
+            *slot = Some(name);
+        }
+        self.screen = self.back;
     }
 }
 
@@ -247,21 +341,25 @@ impl Flow {
 mod tests {
     use super::*;
 
-    fn tap(f: &mut Flow, at: u64, ms: u64) -> Action {
-        f.main_button(true, at);
-        f.main_button(false, at + ms)
+    fn boot(f: &mut Flow, at: u64) -> Action {
+        f.boot(true, at);
+        f.boot(false, at + 200)
     }
 
-    fn long(f: &mut Flow, at: u64) -> Action {
-        f.main_button(true, at);
-        let mut last = Action::None;
+    fn io48(f: &mut Flow, at: u64) -> Action {
+        f.io48(true, at);
+        f.io48(false, at + 200)
+    }
+
+    fn io48_long(f: &mut Flow, at: u64) -> Action {
+        let mut last = f.io48(true, at);
         for t in (at..=at + LONG_HOLD_MS).step_by(50) {
-            let a = f.main_button(true, t);
+            let a = f.io48(true, t);
             if a != Action::None {
                 last = a;
             }
         }
-        f.main_button(false, at + LONG_HOLD_MS + 500);
+        assert_eq!(f.io48(false, at + LONG_HOLD_MS + 500), Action::None);
         last
     }
 
@@ -269,48 +367,75 @@ mod tests {
     fn a_whole_ride() {
         let mut f = Flow::new(false);
         assert_eq!(f.screen(), Screen::Ready);
-        assert_eq!(tap(&mut f, 0, 1_500), Action::Start);
-        assert_eq!(f.screen(), Screen::Ride);
-        assert_eq!(tap(&mut f, 2_000, 200), Action::Redraw);
+        assert_eq!(io48(&mut f, 0), Action::Start);
+        assert_eq!((f.screen(), f.ride()), (Screen::Ride, RideState::Riding));
+        assert_eq!(boot(&mut f, 1_000), Action::Redraw);
         assert_eq!(f.page(), Page::Map);
-        assert_eq!(tap(&mut f, 3_000, 1_200), Action::Pause);
+        assert_eq!(io48(&mut f, 2_000), Action::Pause);
         assert!(f.paused());
-        assert_eq!(tap(&mut f, 5_000, 1_200), Action::Resume);
-        assert!(!f.paused());
-        assert_eq!(tap(&mut f, 7_000, 1_200), Action::Pause);
-        assert_eq!(long(&mut f, 9_000), Action::End);
+        assert_eq!(io48(&mut f, 3_000), Action::Resume);
+        assert_eq!(io48(&mut f, 4_000), Action::Pause);
+        assert_eq!(io48_long(&mut f, 5_000), Action::End);
         assert_eq!(f.screen(), Screen::Summary);
-        assert_eq!(f.resume_left_min(12_000), Some(10));
-        assert_eq!(tap(&mut f, 60_000, 1_200), Action::ResumeEnded);
-        assert_eq!(f.screen(), Screen::Ride);
+        assert_eq!(f.resume_left_min(9_000), Some(5));
+        assert_eq!(io48(&mut f, 60_000), Action::ResumeEnded);
+        assert_eq!((f.screen(), f.ride()), (Screen::Ride, RideState::Riding));
+    }
+
+    #[test]
+    fn boot_only_turns_pages() {
+        let mut f = Flow::new(false);
+        assert_eq!(boot(&mut f, 0), Action::Redraw);
+        assert_eq!((f.screen(), f.ride()), (Screen::Ride, RideState::Idle));
+        f.ride_started();
+        for t in 1..4 {
+            assert_eq!(boot(&mut f, t * 1_000), Action::Redraw);
+            assert_eq!(f.ride(), RideState::Riding);
+        }
+        // A long hold of BOOT does nothing.
+        f.boot(true, 10_000);
+        assert_eq!(f.boot(true, 10_000 + LONG_HOLD_MS), Action::None);
     }
 
     #[test]
     fn a_long_hold_while_riding_only_pauses() {
         let mut f = Flow::new(false);
         f.ride_started();
-        assert_eq!(long(&mut f, 0), Action::Pause);
+        assert_eq!(io48_long(&mut f, 0), Action::Pause);
         assert_eq!(f.screen(), Screen::Ride);
     }
 
     #[test]
-    fn sleep_only_off_the_ride() {
+    fn sleeps_by_itself_off_the_ride() {
         let mut f = Flow::new(false);
-        assert_eq!(long(&mut f, 0), Action::Sleep);
+        assert!(!f.sleep_due(IDLE_SLEEP_MS - 1));
+        assert!(f.sleep_due(IDLE_SLEEP_MS));
+        boot(&mut f, IDLE_SLEEP_MS);
+        assert!(!f.sleep_due(IDLE_SLEEP_MS + 1_000));
         f.ride_started();
-        assert_ne!(long(&mut f, 10_000), Action::Sleep);
+        assert!(!f.sleep_due(10 * IDLE_SLEEP_MS));
     }
 
     #[test]
-    fn resume_window_closes() {
+    fn summary_sleeps_when_the_resume_window_closes() {
         let mut f = Flow::new(false);
         f.ride_started();
-        tap(&mut f, 0, 1_200);
-        long(&mut f, 2_000);
-        let late = 2_000 + LONG_HOLD_MS + RESUME_MS + 1;
-        assert_eq!(f.resume_left_min(late), None);
-        assert_eq!(tap(&mut f, late, 1_200), Action::Redraw);
-        assert_eq!(f.screen(), Screen::Ready);
+        io48(&mut f, 0);
+        io48_long(&mut f, 1_000);
+        let ended = 1_000 + LONG_HOLD_MS;
+        assert!(!f.sleep_due(ended + SUMMARY_SLEEP_MS - 1));
+        assert!(f.sleep_due(ended + SUMMARY_SLEEP_MS));
+        assert_eq!(io48(&mut f, ended + SUMMARY_SLEEP_MS), Action::None);
+    }
+
+    #[test]
+    fn riding_off_from_the_summary_starts_a_new_ride() {
+        let mut f = Flow::new(false);
+        f.ride_started();
+        io48(&mut f, 0);
+        io48_long(&mut f, 1_000);
+        assert_eq!(f.ride_started(), Action::Redraw);
+        assert_eq!((f.screen(), f.ride()), (Screen::Ride, RideState::Riding));
     }
 
     #[test]
@@ -319,19 +444,47 @@ mod tests {
         f.ride_started();
         assert_eq!(f.sos_from(Some(*b"ANN")), Action::Redraw);
         assert_eq!(f.screen(), Screen::SosReceived(*b"ANN"));
-        // A press acknowledges rather than turning the page.
-        assert_eq!(tap(&mut f, 0, 200), Action::Redraw);
-        assert_eq!((f.screen(), f.page()), (Screen::Ride, Page::Data));
+        // IO48 acknowledges rather than pausing.
+        assert_eq!(io48(&mut f, 0), Action::Redraw);
+        assert_eq!((f.screen(), f.ride()), (Screen::Ride, RideState::Riding));
         assert_eq!(f.sos_from(Some(*b"ANN")), Action::None);
-        // Ended, then called again: shown again.
+        // Ended, then called again: shown again, and BOOT acknowledges too.
         f.sos_from(None);
         assert_eq!(f.sos_from(Some(*b"ANN")), Action::Redraw);
+        assert_eq!(boot(&mut f, 1_000), Action::Redraw);
+        assert_eq!((f.screen(), f.page()), (Screen::Ride, Page::Data));
+    }
+
+    #[test]
+    fn taps_work_only_where_their_button_is() {
+        let mut f = Flow::new(false);
+        assert_eq!(f.tap(Target::Resume, 0), Action::None);
+        assert_eq!(f.tap(Target::Start, 0), Action::Start);
+        // Riding: no touch buttons.
+        for t in [
+            Target::Start,
+            Target::Resume,
+            Target::SaveAndEnd,
+            Target::Done,
+        ] {
+            assert_eq!(f.tap(t, 1_000), Action::None);
+        }
+        io48(&mut f, 2_000);
+        assert_eq!(f.tap(Target::Resume, 3_000), Action::Resume);
+        io48(&mut f, 4_000);
+        assert_eq!(f.tap(Target::SaveAndEnd, 5_000), Action::End);
+        assert_eq!(f.tap(Target::ResumeEnded, 6_000), Action::ResumeEnded);
+        io48(&mut f, 7_000);
+        f.tap(Target::SaveAndEnd, 8_000);
+        assert_eq!(f.tap(Target::Done, 9_000), Action::Redraw);
+        assert_eq!(f.screen(), Screen::Ready);
     }
 
     #[test]
     fn bounce_does_nothing() {
         let mut f = Flow::new(false);
-        assert_eq!(tap(&mut f, 0, 10), Action::None);
+        f.io48(true, 0);
+        assert_eq!(f.io48(false, 10), Action::None);
         assert_eq!(f.screen(), Screen::Ready);
     }
 }

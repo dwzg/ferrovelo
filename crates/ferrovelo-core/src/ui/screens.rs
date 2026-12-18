@@ -7,6 +7,7 @@ use embedded_graphics::primitives::{Circle, PrimitiveStyle, Rectangle, Triangle}
 
 use super::font::{self, Align, VAlign};
 use super::kit::{self, Button, MARGIN, STATUS_H, Status};
+use crate::flow::Target;
 use crate::fmt_buf;
 
 /// One line of the ready screen's checklist.
@@ -37,7 +38,7 @@ where
     let h = target.bounding_box().size.height as i32;
     target.clear(Gray4::WHITE)?;
     kit::status_row(target, w, status)?;
-    let mut y = STATUS_H + 70;
+    let mut y = STATUS_H + 40;
     font::MEDIUM.draw(
         target,
         "Ready",
@@ -46,8 +47,9 @@ where
         VAlign::Baseline,
         Gray4::BLACK,
     )?;
-    y += font::MEDIUM.cap + 50;
-    let row_h = 104;
+    y += font::MEDIUM.cap + 36;
+    // Five rows end above the START button.
+    let row_h = 92;
     for item in items {
         kit::hline(target, MARGIN, w - MARGIN, y, kit::RULE)?;
         let c = Point::new(MARGIN + 18, y + row_h / 2);
@@ -68,7 +70,7 @@ where
         kit::label(
             target,
             item.name,
-            Point::new(tx, y + 22),
+            Point::new(tx, y + 14),
             Align::Left,
             Gray4::BLACK,
         )?;
@@ -76,7 +78,7 @@ where
         f.draw(
             target,
             item.detail,
-            Point::new(tx, y + row_h - 22),
+            Point::new(tx, y + row_h - 12),
             Align::Left,
             VAlign::Baseline,
             Gray4::BLACK,
@@ -84,23 +86,48 @@ where
         y += row_h;
     }
     kit::hline(target, MARGIN, w - MARGIN, y, kit::RULE)?;
-    kit::button_hint(
+    kit::touch_button(
         target,
-        Button::Boot,
-        "hold to start the ride",
-        Point::new(w / 2, h - 110),
-        Align::Center,
-        false,
+        READY_START,
+        "START",
+        Some((Button::Io48, "press")),
+        true,
     )?;
     font::LABEL.draw(
         target,
         "or just ride off",
-        Point::new(w / 2, h - 50),
+        Point::new(w / 2, h - 70),
         Align::Center,
         VAlign::Baseline,
         Gray4::BLACK,
     )?;
     Ok(())
+}
+
+/// The ready screen's touch button.
+pub const READY_START: Rectangle = Rectangle::new(Point::new(MARGIN, 672), Size::new(500, 150));
+
+/// The summary's touch buttons: RESUME while the ride can be resumed, and
+/// DONE.
+pub fn summary_buttons(resume: bool) -> [Option<(Rectangle, Target)>; 2] {
+    let (top, h) = (842, 108);
+    if resume {
+        let gap = 16;
+        let w = (540 - 2 * MARGIN - gap) / 2;
+        [
+            Some((
+                Rectangle::new(Point::new(MARGIN, top), Size::new(w as u32, h)),
+                Target::ResumeEnded,
+            )),
+            Some((
+                Rectangle::new(Point::new(MARGIN + w + gap, top), Size::new(w as u32, h)),
+                Target::Done,
+            )),
+        ]
+    } else {
+        let full = Rectangle::new(Point::new(MARGIN, top), Size::new(500, h));
+        [Some((full, Target::Done)), None]
+    }
 }
 
 /// What the end-of-ride screen shows.
@@ -216,21 +243,25 @@ where
         kit::field(target, cell, name, unit, value, &[&font::MEDIUM], false)?;
     }
 
-    let hint = match s.resume_min {
-        Some(m) => fmt_buf!(40, "hold to resume ({} min left)", m),
-        None => fmt_buf!(40, "hold for a new ride"),
-    };
-    kit::button_hint(
-        target,
-        Button::Boot,
-        hint.as_str(),
-        Point::new(w / 2, h - 60),
-        Align::Center,
-        false,
-    )
+    let left = s.resume_min.map(|m| fmt_buf!(16, "{} min", m));
+    for (area, t) in summary_buttons(s.resume_min.is_some())
+        .into_iter()
+        .flatten()
+    {
+        match t {
+            Target::ResumeEnded => {
+                let key = left.as_ref().map_or("", |l| l.as_str());
+                kit::touch_button(target, area, "RESUME", Some((Button::Io48, key)), false)?
+            }
+            _ => kit::touch_button(target, area, "DONE", Some((Button::Boot, "press")), true)?,
+        }
+    }
+    let _ = h;
+    Ok(())
 }
 
-/// The countdown after holding IO48 for SOS: time to cancel a mistake.
+/// The countdown after touching the drawer for 3 s: time to cancel a
+/// mistake.
 pub fn draw_sos_countdown<D>(target: &mut D, seconds: u8) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
@@ -280,7 +311,7 @@ where
     )?;
     font::MEDIUM.draw(
         target,
-        "ANY BUTTON",
+        "TAP OR PRESS",
         Point::new(w / 2, h - 110),
         Align::Center,
         VAlign::Baseline,

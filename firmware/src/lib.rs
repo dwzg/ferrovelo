@@ -16,3 +16,4 @@ pub mod ride;
 pub mod sensors;
 pub mod spi;
 pub mod storage;
+pub mod touch;

@@ -147,8 +147,62 @@ where
 pub enum Button {
     /// BOOT: pages, start/stop, acknowledge.
     Boot,
-    /// IO48, next to BOOT: calls to the group.
+    /// IO48, next to BOOT: start, pause, end.
     Io48,
+    /// The touch screen: calls to the group.
+    Touch,
+}
+
+/// A button on the touch screen: its label and, under it, the physical
+/// key that does the same, so both ways are learned together. `primary`
+/// is the black one.
+pub fn touch_button<D>(
+    target: &mut D,
+    area: Rectangle,
+    label: &str,
+    key: Option<(Button, &str)>,
+    primary: bool,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Gray4>,
+{
+    let (fg, bg) = if primary {
+        (Gray4::WHITE, Gray4::BLACK)
+    } else {
+        (Gray4::BLACK, Gray4::WHITE)
+    };
+    fill(target, area, bg)?;
+    if !primary {
+        frame(target, area, 4, Gray4::BLACK)?;
+    }
+    let (w, h) = (area.size.width as i32, area.size.height as i32);
+    let cx = area.top_left.x + w / 2;
+    let fonts: &[&font::Font] = if h >= 140 {
+        &[&font::MEDIUM, &font::TEXT, &font::LABEL]
+    } else {
+        &[&font::TEXT, &font::LABEL]
+    };
+    let f = font::fit(fonts, label, w - 24);
+    let mid = area.top_left.y + if key.is_some() { h / 3 } else { h / 2 };
+    f.draw(
+        target,
+        label,
+        Point::new(cx, mid),
+        Align::Center,
+        VAlign::CapMiddle,
+        fg,
+    )?;
+    if let Some((button, what)) = key {
+        button_hint(
+            target,
+            button,
+            what,
+            Point::new(cx, mid + f.cap / 2 + 16),
+            Align::Center,
+            primary,
+        )?;
+    }
+    Ok(())
 }
 
 /// A small inverted key cap, "BOOT", followed by what it does: "hold to start".
@@ -171,6 +225,7 @@ where
     let key = match button {
         Button::Boot => "BOOT",
         Button::Io48 => "IO48",
+        Button::Touch => "TOUCH",
     };
     let f = &font::LABEL;
     let pad = 8;

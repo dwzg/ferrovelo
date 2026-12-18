@@ -7,6 +7,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod bq27220;
+pub mod gt911;
 pub mod pca9535;
 pub mod sx1262;
 pub mod tps65185;

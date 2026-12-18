@@ -98,6 +98,8 @@ pub struct Recorder {
     last_pos: Option<LatLon>,
     last_logged: Option<i64>,
     altitude_ref: Option<f32>,
+    /// Start with the next fix, moving or not.
+    armed: bool,
 }
 
 impl Recorder {
@@ -107,6 +109,11 @@ impl Recorder {
 
     pub fn stats(&self) -> &RideStats {
         &self.stats
+    }
+
+    /// Start the ride with the next fix instead of waiting to ride off.
+    pub fn arm(&mut self) {
+        self.armed = true;
     }
 
     /// Whether a ride is being recorded.
@@ -127,7 +134,7 @@ impl Recorder {
             0.0
         };
         let Some(start) = self.started else {
-            if speed < START_MPS {
+            if speed < START_MPS && !self.armed {
                 return Log::Skip;
             }
             self.started = Some(now);

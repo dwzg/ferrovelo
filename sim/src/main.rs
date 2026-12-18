@@ -119,6 +119,8 @@ enum Screen {
     Summary,
     /// The countdown after holding IO48 for SOS.
     SosCountdown,
+    /// The diagnostics ruler, with two touches marked.
+    Ruler,
     /// Another rider called SOS.
     SosReceived,
 }
@@ -359,6 +361,9 @@ fn main() -> anyhow::Result<()> {
             )
         }
         Screen::SosCountdown => screens::draw_sos_countdown(&mut fb, 4),
+        Screen::Ruler => test_pattern::draw_ruler(&mut fb)
+            .and_then(|()| test_pattern::draw_touch(&mut fb, Point::new(150, 860)))
+            .and_then(|()| test_pattern::draw_touch(&mut fb, Point::new(420, 300))),
         Screen::SosReceived => screens::draw_sos_received(&mut fb, "ANN", 1_240.0, -35.0, 12),
     }
     .expect("framebuffer drawing is infallible");
