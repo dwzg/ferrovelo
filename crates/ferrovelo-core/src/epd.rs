@@ -56,14 +56,17 @@ pub struct Waveform {
 }
 
 impl Waveform {
-    /// ED047TC1 at room temperature, 24 ms frames. Fitted to a photo of the
-    /// calibration screen: 2 pulses from white give a clear light gray, 4 a
-    /// mid gray, 8 nearly black, 10 and more all the same black. The steps
-    /// are even in perceived lightness, so the light end, where each pulse
-    /// changes the most, gets pulse counts to itself; black has margin for
-    /// colder panels.
+    /// ED047TC1 at room temperature, 24 ms frames, measured on a photo of
+    /// the calibration screen. The first pulse barely darkens (the particles
+    /// need a push to start moving); 2–6 pulses make most of the visible
+    /// range; 8 is nearly black, 11 and more all the same black.
+    ///
+    /// The panel gives about ten distinct tones this way, fewer than 16
+    /// levels. Light levels 9–15, which the map fills use, each get their own
+    /// pulse count; the dark levels share the rest. Mid grays in photos come
+    /// out darker than on a perceptually even panel.
     pub const DEFAULT: Waveform = Waveform {
-        pulses: [12, 9, 8, 7, 7, 6, 6, 5, 5, 4, 4, 3, 3, 2, 1, 0],
+        pulses: [12, 11, 10, 9, 9, 8, 8, 7, 7, 6, 5, 4, 3, 2, 1, 0],
         clear_frames: 12,
         mono_frames: 10,
         row_time_us: 12,

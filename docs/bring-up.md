@@ -68,6 +68,23 @@ for the HAL's DMA start, 12 µs for the bus transfer. The slowest frame, a
 partial update changing every row, needs ~37 µs per row: PSRAM reads of
 both images are the limit.
 
+### Gray response (24 ms frames)
+
+Photo of the calibration screen, brightness of each bar in the JPEG
+(white bar = 137; the camera crushes the darks, the eye separates them a
+bit better):
+
+| pulses | 0   | 1   | 2   | 3  | 4  | 5  | 6  | 7  | 8 | 9–10 | 11+ |
+|--------|-----|-----|-----|----|----|----|----|----|---|------|-----|
+| value  | 137 | 130 | 101 | 70 | 46 | 30 | 20 | 13 | 8 | ~4   | ~2  |
+
+The first pulse barely moves the particles; from the second on each pulse
+is a large step. That leaves about ten distinct tones. `Waveform::DEFAULT`
+gives light levels 9–15 (the map fills) one pulse count each and lets the
+dark levels share. Finer light grays need shorter pulses than a 24 ms
+frame: frames of different lengths at the same row period would give
+them (each row then gets exactly its frame's length).
+
 ### Watching the pins
 
 `firmware/src/probe.rs` turns the second core into a small logic analyzer:
