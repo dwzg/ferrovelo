@@ -219,3 +219,56 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod recorded {
+    extern crate std;
+
+    use super::*;
+    use ferrovelo_core::gnss::UtcTime;
+    use ferrovelo_core::record::{Sample, gpx};
+
+    /// A ride log written in batches, footer rewritten after each, parses
+    /// back to the same points: what the firmware leaves on the card.
+    #[test]
+    fn recorded_log_parses_back_after_every_flush() {
+        let mut file = String::new();
+        let t = |s: u8| UtcTime {
+            year: 2026,
+            month: 12,
+            day: 18,
+            hour: 10,
+            minute: 0,
+            second: s,
+            millis: 0,
+        };
+        gpx::header(&mut file, &t(0)).unwrap();
+        file.push_str(gpx::FOOTER);
+        let mut written = Vec::new();
+        for batch in 0..3u8 {
+            file.truncate(file.len() - gpx::FOOTER.len());
+            for i in 0..5u8 {
+                let n = batch * 5 + i;
+                let s = Sample {
+                    pos: LatLon {
+                        lat_e7: 471_400_000 + n as i32 * 450,
+                        lon_e7: 95_200_000 - n as i32 * 13,
+                    },
+                    time: t(n),
+                    speed_mps: 5.0,
+                    altitude_m: Some(450.0 + n as f32 * 0.5),
+                };
+                gpx::point(&mut file, &s).unwrap();
+                written.push(s);
+            }
+            file.push_str(gpx::FOOTER);
+            let parsed = parse(file.as_bytes()).unwrap();
+            assert_eq!(parsed.name.as_deref(), Some("Ride 2026-12-18"));
+            assert_eq!(parsed.points.len(), written.len());
+            for (p, s) in parsed.points.iter().zip(&written) {
+                assert_eq!(p.pos, s.pos);
+                assert!((p.ele_m.unwrap() - s.altitude_m.unwrap()).abs() < 0.06);
+            }
+        }
+    }
+}

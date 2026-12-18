@@ -3,7 +3,7 @@
 use embedded_graphics::mono_font::{MonoTextStyle, ascii::FONT_10X20};
 use embedded_graphics::pixelcolor::Gray4;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle, Triangle};
+use embedded_graphics::primitives::{Circle, Line, PrimitiveStyle, Rectangle, Triangle};
 use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
 
 use super::segment::{self, SegmentStyle};
@@ -28,6 +28,8 @@ pub struct RideData {
     pub clock: (u8, u8),
     pub battery_pct: u8,
     pub gps: GpsFix,
+    /// A ride is being recorded: shown in the status bar.
+    pub recording: bool,
     /// Shown across the top of the map while following a route.
     pub nav: Option<super::nav::NavPanel>,
 }
@@ -64,6 +66,14 @@ where
     };
     let centred = middle.alignment(Alignment::Center).build();
     Text::with_text_style(gps, Point::new(w / 2, y), label, centred).draw(target)?;
+    if data.recording {
+        let x = w * 3 / 4 - 24;
+        Circle::new(Point::new(x, y - 6), 12)
+            .into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
+            .draw(target)?;
+        let left = middle.alignment(Alignment::Left).build();
+        Text::with_text_style("REC", Point::new(x + 18, y), label, left).draw(target)?;
+    }
     let battery = fmt_buf!(8, "{}%", data.battery_pct);
     let right = middle.alignment(Alignment::Right).build();
     Text::with_text_style(battery.as_str(), Point::new(w - MARGIN, y), label, right)

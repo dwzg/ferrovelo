@@ -9,6 +9,7 @@
 
 use core::cell::RefCell;
 
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use embassy_executor::Spawner;
@@ -33,7 +34,8 @@ use esp_rtos::embassy::InterruptExecutor;
 use ferrovelo_core::epd::PairLut;
 use ferrovelo_core::epd::{UpdateMode, UpdatePlan, Waveform};
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
-use ferrovelo_core::gnss::FixKind;
+use ferrovelo_core::gnss::{Fix, FixKind, UtcTime};
+use ferrovelo_core::record::{Log, Recorder, Sample, gpx as ride_gpx};
 use ferrovelo_core::time::Zone;
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
 use ferrovelo_core::ui::test_pattern;
@@ -42,7 +44,7 @@ use ferrovelo_drivers::tps65185::Tps65185;
 use ferrovelo_firmware::board::{expander, i2c_addr};
 use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
 use ferrovelo_firmware::gnss;
-use ferrovelo_firmware::storage::MapStore;
+use ferrovelo_firmware::storage::{self, MapStore, RideLog};
 use ferrovelo_nav::{Route, Tracker, gpx};
 use ferrovelo_render::Renderer;
 use ferrovelo_render::viewport::{Viewport, World};
@@ -64,15 +66,26 @@ const MIN_SPEED_FOR_COURSE: f32 = 1.5;
 /// Show the test pattern for this many seconds after boot.
 const TEST_PATTERN_SECS: Option<u64> = None;
 /// Show the pattern with the calibration waveform: its gray bars get
-/// 30, 28, … 0 pulses from white, labelled with the counts. A photo of it
+/// 15, 14, … 0 pulses from white, labelled with the counts. A photo of it
 /// is what the pulse table in `Waveform::DEFAULT` is fitted to.
 const CALIBRATE: bool = false;
 /// Capture the panel control lines during the first update (bring-up).
 const PROBE: bool = false;
+/// Ride the loaded route at 18 km/h instead of reading the GNSS: for
+/// trying map following, navigation and recording indoors. Its log has
+/// times from 2026-12-18 11:00 UTC.
+const DEMO_RIDE: bool = false;
 /// Seconds between screen updates.
 const REDRAW_SECS: u32 = 5;
 /// Local time zone for the clock. TODO: make configurable.
 const ZONE: Zone = Zone::CET;
+/// Seconds between writes of the ride log to the card: at most this much
+/// of a ride is lost to a power cut.
+const LOG_FLUSH_SECS: u32 = 30;
+/// Ride log bytes held before writing early (about 70 s of riding).
+const LOG_FLUSH_BYTES: usize = 8 * 1024;
+/// Beyond this, unwritable log data is dropped instead of piling up.
+const LOG_MAX_PENDING: usize = 64 * 1024;
 
 #[allow(
     clippy::large_stack_frames,
@@ -156,14 +169,16 @@ async fn main(_spawner: Spawner) -> ! {
     let gnss_spawner = GNSS_EXECUTOR
         .init(InterruptExecutor::new(p.FROM_CPU_INTR1))
         .start(Priority::Priority2);
-    gnss_spawner.spawn(
-        gnss::run(gnss::Pins {
-            uart: p.UART0,
-            rx: p.GPIO44,
-            tx: p.GPIO43,
-        })
-        .unwrap(),
-    );
+    if !DEMO_RIDE {
+        gnss_spawner.spawn(
+            gnss::run(gnss::Pins {
+                uart: p.UART0,
+                rx: p.GPIO44,
+                tx: p.GPIO43,
+            })
+            .unwrap(),
+        );
+    }
     let mut fixes = gnss::FIX.receiver().unwrap();
 
     // SD card on the SPI bus it shares with LoRa; LoRa's CS stays high.
@@ -216,7 +231,11 @@ async fn main(_spawner: Spawner) -> ! {
     // The ride screen is portrait, so screen columns are rows in the
     // panel's memory: area fills write whole runs of bytes.
     renderer.set_column_spans(true);
-    renderer.set_clock(|| esp_hal::time::Instant::now().duration_since_epoch().as_micros() as u32);
+    renderer.set_clock(|| {
+        esp_hal::time::Instant::now()
+            .duration_since_epoch()
+            .as_micros() as u32
+    });
 
     match panel.temperature() {
         Ok(t) => info!("panel temperature {t} °C"),
@@ -268,8 +287,80 @@ async fn main(_spawner: Spawner) -> ! {
     let mut bearing = 0.0f64;
     let mut position = None;
     let mut ticks = 0u32;
+    let mut recorder = Recorder::new();
+    let mut ride_log: Option<RideLog> = None;
+    let mut pending = String::new();
+    let demo_start = esp_hal::time::Instant::now();
     loop {
         Timer::after(Duration::from_secs(1)).await;
+        if DEMO_RIDE && let Some(t) = tracker.as_ref() {
+            let fix = demo_fix(t.route(), demo_start.elapsed().as_secs() as u32);
+            gnss::FIX.sender().send(fix);
+            if let Some(sample) = Sample::from_fix(&fix) {
+                let _ = gnss::SAMPLES.try_send(sample);
+            }
+        }
+        while let Ok(sample) = gnss::SAMPLES.try_receive() {
+            match recorder.update(&sample) {
+                Log::Skip => continue,
+                Log::Start => {
+                    ride_log = maps.as_ref().and_then(|store| {
+                        let mut header = String::new();
+                        ride_gpx::header(&mut header, &sample.time).ok()?;
+                        store
+                            .create_ride(&sample.time, header.as_bytes())
+                            .inspect(|log| {
+                                info!("recording the ride to {}/{}", storage::RIDE_DIR, log.name)
+                            })
+                            .inspect_err(|e| warn!("cannot create a ride log: {e:?}"))
+                            .ok()
+                    });
+                }
+                Log::Point => {}
+            }
+            if ride_log.is_some() {
+                let _ = ride_gpx::point(&mut pending, &sample);
+            }
+        }
+        let flush_due = ticks.is_multiple_of(LOG_FLUSH_SECS) || pending.len() >= LOG_FLUSH_BYTES;
+        if let (Some(log), Some(store), true) = (ride_log.as_mut(), maps.as_ref(), flush_due)
+            && !pending.is_empty()
+        {
+            let t = esp_hal::time::Instant::now();
+            match store.append_ride(log, pending.as_bytes(), ride_gpx::FOOTER.as_bytes()) {
+                Ok(()) => {
+                    info!(
+                        "ride log: {} bytes in {} ms",
+                        pending.len(),
+                        t.elapsed().as_millis()
+                    );
+                    pending.clear();
+                    if DEMO_RIDE {
+                        // Check that what is on the card parses as a track.
+                        match store
+                            .read_ride(log)
+                            .map(|b| gpx::parse(&b).map(|g| (b.len(), g.points.len())))
+                        {
+                            Ok(Ok((len, points))) => {
+                                info!("ride log on card: {len} bytes, {points} points")
+                            }
+                            other => warn!("ride log on card does not parse: {other:?}"),
+                        }
+                    }
+                }
+                Err(e) => {
+                    warn!("writing the ride log: {e:?}");
+                    if pending.len() > LOG_MAX_PENDING {
+                        warn!("dropping {} bytes of ride log", pending.len());
+                        pending.clear();
+                    }
+                }
+            }
+        }
+        let stats = recorder.stats();
+        data.distance_m = stats.distance_m as u32;
+        data.moving_time_s = stats.moving_s;
+        data.recording = ride_log.is_some();
         if let Some(fix) = fixes.try_changed() {
             data.gps = match fix.kind {
                 FixKind::None => GpsFix::None,
@@ -286,6 +377,7 @@ async fn main(_spawner: Spawner) -> ! {
             }
             if let Some(t) = fix.time {
                 data.clock = ZONE.local_hm(&t);
+                storage::set_clock(&t);
             }
             if let (Some(t), Some(pos), true) =
                 (tracker.as_mut(), position, fix.kind != FixKind::None)
@@ -351,6 +443,32 @@ async fn main(_spawner: Spawner) -> ! {
         };
         show(&mut panel, &mut shown, &next, mode, waveform);
         partials = (partials + 1) % PARTIALS_PER_FULL;
+    }
+}
+
+/// Where [`DEMO_RIDE`] is `secs` seconds after it started: on the route at
+/// 5 m/s, from 11:00 UTC.
+fn demo_fix(route: &Route, secs: u32) -> Fix {
+    const SPEED_MPS: f32 = 5.0;
+    let (pos, heading) = route.at(secs as f32 * SPEED_MPS);
+    let day = 11 * 3600 + secs;
+    Fix {
+        kind: FixKind::Fix3d,
+        position: Some(pos),
+        speed_mps: Some(SPEED_MPS),
+        course_deg: Some(heading),
+        altitude_m: None,
+        satellites: 9,
+        hdop: Some(1.0),
+        time: Some(UtcTime {
+            year: 2026,
+            month: 12,
+            day: 18,
+            hour: (day / 3600 % 24) as u8,
+            minute: (day / 60 % 60) as u8,
+            second: (day % 60) as u8,
+            millis: 0,
+        }),
     }
 }
 

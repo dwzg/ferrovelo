@@ -9,5 +9,6 @@ pub mod epd;
 pub mod framebuffer;
 pub mod geo;
 pub mod gnss;
+pub mod record;
 pub mod time;
 pub mod ui;

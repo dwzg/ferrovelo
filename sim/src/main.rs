@@ -151,6 +151,7 @@ fn main() -> anyhow::Result<()> {
                 clock: (14, 7),
                 battery_pct: 83,
                 gps: GpsFix::Fix3d,
+                recording: true,
                 nav,
             };
             ride::draw(&mut fb, &data, render_map)

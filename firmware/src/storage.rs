@@ -9,12 +9,17 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use core::fmt::Write;
 use core::ops::ControlFlow;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use embedded_sdmmc::{
     BlockDevice, Mode, RawDirectory, RawFile, ShortFileName, TimeSource, Timestamp, VolumeIdx,
     VolumeManager,
 };
+use ferrovelo_core::gnss::UtcTime;
+use ferrovelo_core::record;
+use ferrovelo_core::ui::StrBuf;
 use ferrovelo_map::header::HEADER_LEN;
 use ferrovelo_map::region::{INDEX_ENTRY_LEN, RegionIndex};
 use ferrovelo_map::{Header, TileId};
@@ -32,19 +37,49 @@ const OPEN_REGIONS: usize = 3;
 const CACHE_BYTES: usize = 2 * 1024 * 1024;
 
 /// A fixed timestamp: the store only reads.
-pub struct NoClock;
+/// Directory for ride logs.
+pub const RIDE_DIR: &str = "RIDES";
 
-impl TimeSource for NoClock {
+/// UTC from the GNSS for file timestamps, packed like a FAT date and time
+/// (date in the high half). Zero until the first fix with a time.
+static CLOCK: AtomicU32 = AtomicU32::new(0);
+
+/// Sets the time used for file timestamps.
+pub fn set_clock(t: &UtcTime) {
+    if t.year < 1980 {
+        return;
+    }
+    let date = ((t.year - 1980) << 9) | ((t.month as u16) << 5) | t.day as u16;
+    let time = ((t.hour as u16) << 11) | ((t.minute as u16) << 5) | (t.second as u16 / 2);
+    CLOCK.store(((date as u32) << 16) | time as u32, Ordering::Relaxed);
+}
+
+/// File timestamps from [`set_clock`], or 2026-01-01 before the first fix.
+pub struct GnssClock;
+
+impl TimeSource for GnssClock {
     fn get_timestamp(&self) -> Timestamp {
-        Timestamp {
-            year_since_1970: 56,
-            zero_indexed_month: 0,
-            zero_indexed_day: 0,
-            hours: 0,
-            minutes: 0,
-            seconds: 0,
+        match CLOCK.load(Ordering::Relaxed) {
+            0 => Timestamp {
+                year_since_1970: 56,
+                zero_indexed_month: 0,
+                zero_indexed_day: 0,
+                hours: 0,
+                minutes: 0,
+                seconds: 0,
+            },
+            packed => Timestamp::from_fat((packed >> 16) as u16, packed as u16),
         }
     }
+}
+
+/// A ride log being written.
+pub struct RideLog {
+    file: RawFile,
+    /// Length of the footer at the end of the file, which the next append
+    /// writes over.
+    footer_len: u32,
+    pub name: ShortFileName,
 }
 
 struct Region {
@@ -55,7 +90,7 @@ struct Region {
 }
 
 pub struct MapStore<D: BlockDevice> {
-    volumes: VolumeManager<D, NoClock, 4, 4, 1>,
+    volumes: VolumeManager<D, GnssClock, 4, 4, 1>,
     root: RawDirectory,
     /// `None` when the card has no map directory.
     maps: Option<RawDirectory>,
@@ -84,7 +119,7 @@ where
 {
     /// Mounts the first FAT partition and opens the map directory if there is one.
     pub fn open(device: D) -> Result<Self, Error<D::Error>> {
-        let volumes = VolumeManager::new_with_limits(device, NoClock, 0);
+        let volumes = VolumeManager::new_with_limits(device, GnssClock, 0);
         let volume = volumes.open_raw_volume(VolumeIdx(0))?;
         let root = volumes.open_root_dir(volume)?;
         let maps = volumes.open_dir(root, MAP_DIR).ok();
@@ -138,6 +173,74 @@ where
     }
 
     /// Reads the most recently modified `ROUTES/*.GPX`, if any.
+    /// Creates the log for a ride starting at `start`, named after the date
+    /// (`RIDES/YYMMDDnn.GPX`, the first free `nn`), and writes `header`.
+    pub fn create_ride(&self, start: &UtcTime, header: &[u8]) -> Result<RideLog, Error<D::Error>> {
+        let dir = match self.volumes.open_dir(self.root, RIDE_DIR) {
+            Ok(dir) => dir,
+            Err(embedded_sdmmc::Error::NotFound) => {
+                self.volumes.make_dir_in_dir(self.root, RIDE_DIR)?;
+                self.volumes.open_dir(self.root, RIDE_DIR)?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let created = (1..100).find_map(|n| {
+            let mut name = StrBuf::<12>::default();
+            let _ = write!(name, "{}.GPX", record::file_stem(start, n).as_str());
+            match self
+                .volumes
+                .open_file_in_dir(dir, name.as_str(), Mode::ReadWriteCreate)
+            {
+                Err(embedded_sdmmc::Error::FileAlreadyExists) => None,
+                other => Some(other.map(|file| (file, name))),
+            }
+        });
+        self.volumes.close_dir(dir)?;
+        let Some(created) = created else {
+            return Err(Error::Sd(embedded_sdmmc::Error::NotEnoughSpace));
+        };
+        let (file, name) = created?;
+        let name = ShortFileName::create_from_str(name.as_str())
+            .map_err(|e| Error::Sd(embedded_sdmmc::Error::FilenameError(e)))?;
+        let mut log = RideLog {
+            file,
+            footer_len: 0,
+            name,
+        };
+        self.append_ride(&mut log, header, &[])?;
+        Ok(log)
+    }
+
+    /// Appends `body` to a ride log, then `footer`, which the next append
+    /// writes over: the file stays complete between appends. Flushes, so
+    /// a power cut loses at most what has not been appended yet.
+    pub fn append_ride(
+        &self,
+        log: &mut RideLog,
+        body: &[u8],
+        footer: &[u8],
+    ) -> Result<(), Error<D::Error>> {
+        if log.footer_len > 0 {
+            if body.is_empty() {
+                return Ok(());
+            }
+            self.volumes.file_seek_from_end(log.file, log.footer_len)?;
+        }
+        self.volumes.write(log.file, body)?;
+        self.volumes.write(log.file, footer)?;
+        self.volumes.flush_file(log.file)?;
+        log.footer_len = footer.len() as u32;
+        Ok(())
+    }
+
+    /// Reads a ride log back in full, as it is on the card.
+    pub fn read_ride(&self, log: &RideLog) -> Result<Vec<u8>, Error<D::Error>> {
+        let len = self.volumes.file_length(log.file)?;
+        let mut bytes = vec![0u8; len as usize];
+        self.read_at(log.file, 0, &mut bytes)?;
+        Ok(bytes)
+    }
+
     pub fn newest_route(&self) -> Result<Option<Vec<u8>>, Error<D::Error>> {
         let Ok(dir) = self.volumes.open_dir(self.root, ROUTE_DIR) else {
             return Ok(None);

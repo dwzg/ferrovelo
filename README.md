@@ -5,8 +5,8 @@ for the [LILYGO T5 E-Paper S3 Pro](https://wiki.lilygo.cc/get_started/en/E-Paper
 
 *ferrum* (iron, and therefore rust) + *vélo*.
 
-> **Status:** early bring-up. On the board: the display driver draws images
-> (grays still need calibrating), GNSS (L76K), SD card, maps and GPX routes
+> **Status:** early bring-up. On the board: display (calibrated grays),
+> GNSS (L76K), SD card, maps, GPX routes with turn cues, and ride recording
 > work; see [docs/bring-up.md](docs/bring-up.md). Not road-tested yet.
 
 ## Goals
@@ -14,7 +14,7 @@ for the [LILYGO T5 E-Paper S3 Pro](https://wiki.lilygo.cc/get_started/en/E-Paper
 - Offline vector maps for all of Europe on the SD card, rendered on the device
   and rotated to your heading.
 - Turn-by-turn route following for GPX routes, with off-route detection.
-- Ride recording to FIT, with Bluetooth LE heart-rate, power and cadence sensors.
+- Ride recording (GPX now, FIT later), with Bluetooth LE heart-rate, power and cadence sensors.
 - Long battery life through e-paper partial refresh and aggressive sleep.
 - No phone needed during a ride. A native companion app may come later.
 - Bare-metal Rust from the panel driver up (`esp-hal` + Embassy), MIT licensed.
@@ -86,6 +86,14 @@ cargo run --release -p ferrovelo-sim -- --maps maps --gpx route.gpx --along 4.05
   -o sim/out/ride-nav.png
 ```
 
+Rides are recorded to `RIDES/YYMMDDnn.GPX` on the card (GPX 1.1 with time
+and elevation, accepted by Strava, Komoot and others). Recording starts the
+first time the bike moves faster than 5.4 km/h after power-on; while
+stopped, a point every 30 s keeps the elapsed time. The file is written
+every 30 s and is a complete GPX file after every write, so switching off
+loses at most the last 30 s. Distance and moving time on the ride screen
+come from the same recording.
+
 Firmware (needs [`espup`](https://github.com/esp-rs/espup) and
 [`espflash`](https://github.com/esp-rs/espflash)):
 
@@ -106,7 +114,8 @@ cargo run --release                   # builds, flashes and opens the monitor
 4. **Maps:** `mapgen` for Europe, on-device renderer with rotation.
 5. **Navigation:** GPX routes, map matching, off-route detection, turn cues
    (done in the simulator); next: rerouting to rejoin, elevation profile.
-6. **Recording and sensors:** FIT files, BLE sensors, power management.
+6. **Recording and sensors:** GPX ride logs (done); next: FIT files with
+   BLE heart-rate, power and cadence sensors, power management.
 7. **Group rides:** riders' positions over LoRa (SX1262) in GPS-timed slots,
    encrypted with a group key; riders shown on the map, regroup and SOS messages.
 

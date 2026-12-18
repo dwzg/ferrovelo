@@ -5,16 +5,22 @@
 //! Both speak NMEA by default, which is all this needs for now.
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::channel::Channel;
 use embassy_sync::watch::Watch;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::Async;
 use esp_hal::peripherals::{GPIO43, GPIO44, UART0};
 use esp_hal::uart::{Config, Uart};
 use ferrovelo_core::gnss::{Fix, LineBuffer, Sentence, verify};
+use ferrovelo_core::record::Sample;
 use log::{info, warn};
 
 /// Latest fix, for any task that wants it.
 pub static FIX: Watch<CriticalSectionRawMutex, Fix, 4> = Watch::new();
+
+/// One sample per second with a usable fix, for the ride log: none is lost
+/// while the main task is busy redrawing (up to a few seconds).
+pub static SAMPLES: Channel<CriticalSectionRawMutex, Sample, 16> = Channel::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Module {
@@ -111,7 +117,18 @@ pub async fn run(pins: Pins) {
         };
         for &b in &buf[..n] {
             let Some(line) = lines.push(b) else { continue };
-            match fix.update(line) {
+            let before = fix;
+            let update = fix.update(line);
+            // A new second has begun: the previous one is complete.
+            if before.time.is_some()
+                && fix.time.map(|t| (t.hour, t.minute, t.second))
+                    != before.time.map(|t| (t.hour, t.minute, t.second))
+                && let Some(sample) = Sample::from_fix(&before)
+                && SAMPLES.try_send(sample).is_err()
+            {
+                warn!("ride log samples dropped: queue full");
+            }
+            match update {
                 Ok(Sentence::Rmc | Sentence::Gga | Sentence::Gsa) => {
                     let fixed = fix.position.is_some();
                     if fixed != was_fixed {
