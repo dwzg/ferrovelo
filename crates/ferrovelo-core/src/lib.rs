@@ -6,6 +6,7 @@
 #![no_std]
 
 pub mod epd;
+pub mod fit;
 pub mod framebuffer;
 pub mod geo;
 pub mod gnss;

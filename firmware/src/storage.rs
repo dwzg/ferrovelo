@@ -90,7 +90,8 @@ struct Region {
 }
 
 pub struct MapStore<D: BlockDevice> {
-    volumes: VolumeManager<D, GnssClock, 4, 4, 1>,
+    // Files: map regions, plus a ride's GPX and FIT logs.
+    volumes: VolumeManager<D, GnssClock, 4, 6, 1>,
     root: RawDirectory,
     /// `None` when the card has no map directory.
     maps: Option<RawDirectory>,
@@ -211,6 +212,33 @@ where
         Ok(log)
     }
 
+    /// Creates the log with the same name as `ride` but another extension,
+    /// for the same ride in another format; replaces a stale one.
+    pub fn create_companion(
+        &self,
+        ride: &RideLog,
+        extension: &str,
+        header: &[u8],
+    ) -> Result<RideLog, Error<D::Error>> {
+        let mut name = StrBuf::<12>::default();
+        let stem = core::str::from_utf8(ride.name.base_name()).unwrap_or("RIDE");
+        let _ = write!(name, "{stem}.{extension}");
+        let dir = self.volumes.open_dir(self.root, RIDE_DIR)?;
+        let file =
+            self.volumes
+                .open_file_in_dir(dir, name.as_str(), Mode::ReadWriteCreateOrTruncate);
+        self.volumes.close_dir(dir)?;
+        let name = ShortFileName::create_from_str(name.as_str())
+            .map_err(|e| Error::Sd(embedded_sdmmc::Error::FilenameError(e)))?;
+        let mut log = RideLog {
+            file: file?,
+            footer_len: 0,
+            name,
+        };
+        self.append_ride(&mut log, header, &[])?;
+        Ok(log)
+    }
+
     /// Appends `body` to a ride log, then `footer`, which the next append
     /// writes over: the file stays complete between appends. Flushes, so
     /// a power cut loses at most what has not been appended yet.
@@ -220,10 +248,27 @@ where
         body: &[u8],
         footer: &[u8],
     ) -> Result<(), Error<D::Error>> {
-        if log.footer_len > 0 {
-            if body.is_empty() {
-                return Ok(());
-            }
+        self.append_ride_with_head(log, &[], body, footer)
+    }
+
+    /// Like [`append_ride`](Self::append_ride), and also rewrites the start
+    /// of the file with `head` (a header that counts the data), in the same
+    /// flush.
+    pub fn append_ride_with_head(
+        &self,
+        log: &mut RideLog,
+        head: &[u8],
+        body: &[u8],
+        footer: &[u8],
+    ) -> Result<(), Error<D::Error>> {
+        if log.footer_len > 0 && body.is_empty() {
+            return Ok(());
+        }
+        if !head.is_empty() {
+            self.volumes.file_seek_from_start(log.file, 0)?;
+            self.volumes.write(log.file, head)?;
+        }
+        if log.footer_len > 0 || !head.is_empty() {
             self.volumes.file_seek_from_end(log.file, log.footer_len)?;
         }
         self.volumes.write(log.file, body)?;

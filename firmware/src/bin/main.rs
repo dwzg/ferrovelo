@@ -9,7 +9,6 @@
 
 use core::cell::RefCell;
 
-use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use embassy_executor::Spawner;
@@ -36,7 +35,7 @@ use ferrovelo_core::epd::{UpdateMode, UpdatePlan, Waveform};
 use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::geo::LatLon;
 use ferrovelo_core::gnss::{Fix, FixKind, UtcTime};
-use ferrovelo_core::record::{Log, MOVING_MPS, Recorder, Sample, gpx as ride_gpx};
+use ferrovelo_core::record::{Log, MOVING_MPS, Recorder, Sample};
 use ferrovelo_core::time::Zone;
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
 use ferrovelo_core::ui::test_pattern;
@@ -45,7 +44,8 @@ use ferrovelo_drivers::pca9535::Pca9535;
 use ferrovelo_drivers::tps65185::Tps65185;
 use ferrovelo_firmware::board::{expander, i2c_addr};
 use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
-use ferrovelo_firmware::storage::{self, MapStore, RideLog};
+use ferrovelo_firmware::ride::RideFiles;
+use ferrovelo_firmware::storage::{self, MapStore};
 use ferrovelo_firmware::{gnss, sensors};
 use ferrovelo_nav::{Route, Tracker, gpx};
 use ferrovelo_render::Renderer;
@@ -90,8 +90,6 @@ const BATTERY_SECS: u32 = 30;
 const LOG_FLUSH_SECS: u32 = 30;
 /// Ride log bytes held before writing early (about 70 s of riding).
 const LOG_FLUSH_BYTES: usize = 8 * 1024;
-/// Beyond this, unwritable log data is dropped instead of piling up.
-const LOG_MAX_PENDING: usize = 64 * 1024;
 
 #[allow(
     clippy::large_stack_frames,
@@ -306,8 +304,7 @@ async fn main(spawner: Spawner) -> ! {
     let mut position = None;
     let mut ticks = 0u32;
     let mut recorder = Recorder::new();
-    let mut ride_log: Option<RideLog> = None;
-    let mut pending = String::new();
+    let mut ride: Option<RideFiles> = None;
     let demo_start = esp_hal::time::Instant::now();
     let mut last_view: Option<(LatLon, f64)> = None;
     let mut last_drawn = None;
@@ -324,57 +321,35 @@ async fn main(spawner: Spawner) -> ! {
             match recorder.update(&sample) {
                 Log::Skip => continue,
                 Log::Start => {
-                    ride_log = maps.as_ref().and_then(|store| {
-                        let mut header = String::new();
-                        ride_gpx::header(&mut header, &sample.time).ok()?;
-                        store
-                            .create_ride(&sample.time, header.as_bytes())
-                            .inspect(|log| {
-                                info!("recording the ride to {}/{}", storage::RIDE_DIR, log.name)
-                            })
-                            .inspect_err(|e| warn!("cannot create a ride log: {e:?}"))
-                            .ok()
-                    });
+                    ride = maps
+                        .as_ref()
+                        .and_then(|store| RideFiles::create(store, &sample));
                 }
                 Log::Point => {}
             }
-            if ride_log.is_some() {
+            if let Some(ride) = ride.as_mut() {
                 let readings = sensors::readings().unwrap_or_default();
-                let _ = ride_gpx::point(&mut pending, &sample, &readings);
+                ride.point(&sample, recorder.stats(), &readings);
             }
         }
-        let flush_due = ticks.is_multiple_of(LOG_FLUSH_SECS) || pending.len() >= LOG_FLUSH_BYTES;
-        if let (Some(log), Some(store), true) = (ride_log.as_mut(), maps.as_ref(), flush_due)
-            && !pending.is_empty()
+        if let (Some(r), Some(store)) = (ride.as_mut(), maps.as_ref())
+            && (ticks.is_multiple_of(LOG_FLUSH_SECS) || r.pending() >= LOG_FLUSH_BYTES)
+            && r.pending() > 0
         {
-            let t = esp_hal::time::Instant::now();
-            match store.append_ride(log, pending.as_bytes(), ride_gpx::FOOTER.as_bytes()) {
-                Ok(()) => {
-                    info!(
-                        "ride log: {} bytes in {} ms",
-                        pending.len(),
-                        t.elapsed().as_millis()
-                    );
-                    pending.clear();
-                    if DEMO_RIDE {
-                        // Check that what is on the card parses as a track.
-                        match store
-                            .read_ride(log)
-                            .map(|b| gpx::parse(&b).map(|g| (b.len(), g.points.len())))
-                        {
-                            Ok(Ok((len, points))) => {
-                                info!("ride log on card: {len} bytes, {points} points")
-                            }
-                            other => warn!("ride log on card does not parse: {other:?}"),
-                        }
+            r.flush(store, recorder.stats());
+            if DEMO_RIDE {
+                // Check that what is on the card reads back: the GPX as a
+                // track, the FIT by its CRC (0 over a whole valid file).
+                match r.read_back(store) {
+                    Ok((g, f)) => {
+                        let points = gpx::parse(&g).map(|g| g.points.len());
+                        let fit = f.map(|f| (f.len(), ferrovelo_core::fit::crc16(0, &f) == 0));
+                        info!(
+                            "on card: GPX {} bytes, points {points:?}; FIT (bytes, valid) {fit:?}",
+                            g.len()
+                        );
                     }
-                }
-                Err(e) => {
-                    warn!("writing the ride log: {e:?}");
-                    if pending.len() > LOG_MAX_PENDING {
-                        warn!("dropping {} bytes of ride log", pending.len());
-                        pending.clear();
-                    }
+                    Err(e) => warn!("reading the ride back: {e:?}"),
                 }
             }
         }
@@ -391,7 +366,7 @@ async fn main(spawner: Spawner) -> ! {
         let stats = recorder.stats();
         data.distance_m = stats.distance_m as u32;
         data.moving_time_s = stats.moving_s;
-        data.recording = ride_log.is_some();
+        data.recording = ride.is_some();
         if let Some(fix) = fixes.try_changed() {
             data.gps = match fix.kind {
                 FixKind::None => GpsFix::None,

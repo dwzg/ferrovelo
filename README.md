@@ -87,11 +87,13 @@ cargo run --release -p ferrovelo-sim -- --maps maps --gpx route.gpx --along 4.05
 ```
 
 Rides are recorded to `RIDES/YYMMDDnn.GPX` on the card (GPX 1.1 with time
-and elevation, accepted by Strava, Komoot and others). Recording starts the
+and elevation, accepted by Strava, Komoot and others), and the same ride to
+`RIDES/YYMMDDnn.FIT` (a FIT activity, the format of Garmin devices, with a
+lap and session summary; about a third of the GPX size). Recording starts the
 first time the bike moves faster than 5.4 km/h after power-on; while
-stopped, a point every 30 s keeps the elapsed time. The file is written
-every 30 s and is a complete GPX file after every write, so switching off
-loses at most the last 30 s. Distance and moving time on the ride screen
+stopped, a point every 30 s keeps the elapsed time. The files are written
+every 30 s and are complete after every write (the FIT header, summary and
+CRC are rewritten each time), so switching off loses at most the last 30 s. Distance and moving time on the ride screen
 come from the same recording.
 
 Bluetooth LE sensors connect by themselves: the board scans for power
@@ -126,7 +128,7 @@ cargo run --release                   # builds, flashes and opens the monitor
 5. **Navigation:** GPX routes, map matching, off-route detection, turn cues
    (done in the simulator); next: rerouting to rejoin, elevation profile.
 6. **Recording and sensors:** GPX ride logs, BLE heart-rate, power and
-   cadence sensors, battery level (done); next: FIT files, sleep and power
+   cadence sensors, FIT files, battery level (done); next: sleep and power
    button, remembering sensors across power-offs.
 7. **Group rides:** riders' positions over LoRa (SX1262) in GPS-timed slots,
    encrypted with a group key; riders shown on the map, regroup and SOS messages.
