@@ -1,6 +1,6 @@
-//! Which screen shows, and what MAIN does on it.
+//! Which screen shows, and what BOOT does on it.
 //!
-//! MAIN (the BOOT button) has three gestures, each with one meaning per
+//! BOOT has three gestures, each with one meaning per
 //! screen (see `docs/ui-design.md`):
 //!
 //! | Screen  | press               | hold 1–3 s, released   | hold 3 s           |
@@ -102,7 +102,7 @@ impl Flow {
         Some(left.div_ceil(60_000) as u8)
     }
 
-    /// How long MAIN has been held, for a "keep holding" bar.
+    /// How long BOOT has been held, for a "keep holding" bar.
     pub fn held_ms(&self, now_ms: u64) -> Option<u64> {
         self.pressed_at
             .filter(|_| !self.long_done)
@@ -151,7 +151,7 @@ impl Flow {
         }
     }
 
-    /// MAIN's state at `now_ms`; call on every change and every 50 ms or
+    /// BOOT's state at `now_ms`; call on every change and every 50 ms or
     /// so while held.
     pub fn main_button(&mut self, pressed: bool, now_ms: u64) -> Action {
         match (pressed, self.pressed_at) {

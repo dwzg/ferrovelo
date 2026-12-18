@@ -1,4 +1,4 @@
-//! The ride pages, which MAIN steps through: data, map and group.
+//! The ride pages, which BOOT steps through: data, map and group.
 //!
 //! Every page shares one grid (see `docs/ui-design.md`): the status row on
 //! top, the page body, and a bottom band where the [`Drawer`] appears when
@@ -52,7 +52,7 @@ pub struct RideData {
     pub calling: Option<super::group::Call>,
 }
 
-/// The pages, in the order MAIN steps through them.
+/// The pages, in the order BOOT steps through them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Page {
     #[default]

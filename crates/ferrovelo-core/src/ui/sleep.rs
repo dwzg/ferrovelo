@@ -121,7 +121,7 @@ where
 
     kit::button_hint(
         target,
-        Button::Main,
+        Button::Boot,
         "press to wake",
         Point::new(w / 2, h - 70),
         Align::Center,

@@ -141,16 +141,17 @@ where
     target.draw_iter(points.map(|p| Pixel(p, Gray4::WHITE)))
 }
 
-/// The two physical buttons, named on the enclosure.
+/// The two buttons the UI uses, named as printed on the board. (PWR and
+/// RST on the other side are the board's own.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     /// BOOT: pages, start/stop, acknowledge.
-    Main,
-    /// The side button: calls to the group.
-    Call,
+    Boot,
+    /// IO48, next to BOOT: calls to the group.
+    Io48,
 }
 
-/// A small inverted key cap, "MAIN", followed by what it does: "hold to start".
+/// A small inverted key cap, "BOOT", followed by what it does: "hold to start".
 pub fn button_hint<D>(
     target: &mut D,
     button: Button,
@@ -168,8 +169,8 @@ where
         (Gray4::BLACK, Gray4::WHITE)
     };
     let key = match button {
-        Button::Main => "MAIN",
-        Button::Call => "CALL",
+        Button::Boot => "BOOT",
+        Button::Io48 => "IO48",
     };
     let f = &font::LABEL;
     let pad = 8;

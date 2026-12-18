@@ -86,7 +86,7 @@ where
     kit::hline(target, MARGIN, w - MARGIN, y, kit::RULE)?;
     kit::button_hint(
         target,
-        Button::Main,
+        Button::Boot,
         "hold to start the ride",
         Point::new(w / 2, h - 110),
         Align::Center,
@@ -222,7 +222,7 @@ where
     };
     kit::button_hint(
         target,
-        Button::Main,
+        Button::Boot,
         hint.as_str(),
         Point::new(w / 2, h - 60),
         Align::Center,
@@ -230,7 +230,7 @@ where
     )
 }
 
-/// The countdown after holding CALL for SOS: time to cancel a mistake.
+/// The countdown after holding IO48 for SOS: time to cancel a mistake.
 pub fn draw_sos_countdown<D>(target: &mut D, seconds: u8) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Gray4>,
@@ -297,7 +297,7 @@ where
 }
 
 /// A rider of the group calls SOS: the whole screen, inverted, until
-/// MAIN acknowledges it. Then it stays in the drawer.
+/// BOOT acknowledges it. Then it stays in the drawer.
 pub fn draw_sos_received<D>(
     target: &mut D,
     name: &str,
@@ -370,7 +370,7 @@ where
     )?;
     kit::button_hint(
         target,
-        Button::Main,
+        Button::Boot,
         "seen",
         Point::new(w / 2, h - 90),
         Align::Center,

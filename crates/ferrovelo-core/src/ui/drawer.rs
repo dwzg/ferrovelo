@@ -360,7 +360,7 @@ where
     let hx = x + MARGIN;
     kit::button_hint(
         target,
-        Button::Main,
+        Button::Boot,
         "hold to resume",
         Point::new(hx, y + 124),
         Align::Left,
@@ -368,7 +368,7 @@ where
     )?;
     kit::button_hint(
         target,
-        Button::Main,
+        Button::Boot,
         "hold 3 s to save and end",
         Point::new(hx, y + 166),
         Align::Left,
@@ -420,7 +420,7 @@ where
     )?;
     kit::button_hint(
         target,
-        Button::Call,
+        Button::Io48,
         hint,
         Point::new(x + w / 2, y + 166),
         Align::Center,
@@ -481,7 +481,7 @@ where
     )?;
     kit::button_hint(
         target,
-        Button::Main,
+        Button::Boot,
         "show",
         Point::new(c, y + 166),
         Align::Center,
@@ -525,7 +525,7 @@ where
     )?;
     kit::button_hint(
         target,
-        Button::Main,
+        Button::Boot,
         "seen",
         Point::new(x + w / 2, y + 166),
         Align::Center,

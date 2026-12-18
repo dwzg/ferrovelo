@@ -84,7 +84,7 @@ itself, so one area can be redrawn without touching its neighbour.
 
 ## Pages
 
-MAIN steps through the pages; the dots in the status row show where you
+BOOT steps through the pages; the dots in the status row show where you
 are. A page change is a full, clean refresh.
 
 | Data | Map | Group |
@@ -162,7 +162,7 @@ urgent wins:
 - **SOS countdown** gives time to cancel a mistaken SOS. Any button
   cancels.
 - **SOS received** takes the whole screen, inverted, with a large arrow
-  towards the rider and their distance. It stays until MAIN acknowledges
+  towards the rider and their distance. It stays until BOOT acknowledges
   it, and then it stays in the drawer.
 - **Asleep** is the card e-paper keeps for free. A black band says at once
   that this is not a live screen, and it shows since when it has been
@@ -170,14 +170,17 @@ urgent wins:
 
 ## Buttons
 
-The buttons are called **MAIN** (BOOT) and **CALL** (the side button) on
-screen and on the enclosure. Hints always show a key cap and what it does.
+The UI uses the two buttons on the left side, by the names printed on the
+board: **BOOT** and **IO48** next to it. Hints on screen show the name as
+a key cap and what it does. PWR and RST on the right side are left to the
+board: RST restarts it (the ride files are complete after every write, so
+at most the last 30 s are lost).
 
-MAIN has three gestures (`flow.rs`). A short press, a hold of 1–3 s
+BOOT has three gestures (`flow.rs`). A short press, a hold of 1–3 s
 (acts on release), and a hold of 3 s (acts as soon as it is long enough,
 so you know when to let go):
 
-| Screen | MAIN press | MAIN hold 1 s | MAIN hold 3 s |
+| Screen | BOOT press | BOOT hold 1 s | BOOT hold 3 s |
 |---|---|---|---|
 | Ready | ride pages | start the ride | sleep |
 | Riding | next page | pause | pause |
@@ -190,7 +193,7 @@ points: the gap counts neither as distance nor as riding time.
 
 <img src="ui/data-paused.png" width="200" alt="Paused">
 
-| CALL (group ride) | |
+| IO48 (group ride) | |
 |---|---|
 | press | "wait for me" on, or off again; it expires after 5 min |
 | hold 3 s | the SOS countdown (5 s); a new press of either button cancels it, else SOS goes out |
@@ -213,7 +216,7 @@ locked while moving.
 
 ## Not built yet
 
-- A "keep holding" fill bar while MAIN is held.
+- A "keep holding" fill bar while BOOT is held.
 - Climb detection that fills `RideData::climb`. That needs elevation along
   the route.
 - Street names for turns. That needs matching the route to the map.

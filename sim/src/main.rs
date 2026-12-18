@@ -117,7 +117,7 @@ enum Screen {
     Ready,
     /// After saving a ride.
     Summary,
-    /// The countdown after holding CALL for SOS.
+    /// The countdown after holding IO48 for SOS.
     SosCountdown,
     /// Another rider called SOS.
     SosReceived,

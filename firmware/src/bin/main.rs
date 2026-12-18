@@ -423,12 +423,12 @@ async fn main(spawner: Spawner) -> ! {
     let mut profile = Profile::default();
     let demo_start = esp_hal::time::Instant::now();
     let mut last_view: Option<(LatLon, f64)> = None;
-    // BOOT is MAIN on the enclosure (see `flow`); a press also wakes the
+    // BOOT: see `flow` for what it does; a press also wakes the
     // board (see `power`). Armed only once seen released, so the wake press
     // does not count.
     let boot_button = Input::new(p.GPIO0, InputConfig::default().with_pull(Pull::Up));
     let mut button_armed = false;
-    // A MAIN press that cancelled the SOS countdown: ignored until released.
+    // A BOOT press that cancelled the SOS countdown: ignored until released.
     let mut main_swallowed = false;
     let mut flow = Flow::new(in_group);
     let mut go_to_sleep = false;
@@ -436,7 +436,7 @@ async fn main(spawner: Spawner) -> ! {
     let mut clock_known = false;
     let mut last_moving = 0u32;
     let mut last_drawn: Option<Shown> = None;
-    // The side button's calls to the group (wait, SOS).
+    // IO48's calls to the group (wait, SOS).
     let mut calls = ferrovelo_group::Calls::default();
     let mut call_changed = false;
     loop {
@@ -463,7 +463,7 @@ async fn main(spawner: Spawner) -> ! {
                 if button_armed && !main_swallowed {
                     action = flow.main_button(main, now);
                     if action != Action::None {
-                        info!("MAIN: {action:?}");
+                        info!("BOOT: {action:?}");
                     }
                 }
                 if in_group && let Ok(level) = panel.expander().get(expander::BUTTON) {
@@ -664,7 +664,7 @@ async fn main(spawner: Spawner) -> ! {
                 info!("SOS from {sos:?}");
             }
         }
-        // Sleep: asked for with MAIN, or no movement for a long time while
+        // Sleep: asked for with BOOT, or no movement for a long time while
         // running on the battery (not on the desk on USB).
         if data.speed_dkmh > 0 {
             last_moving = ticks;

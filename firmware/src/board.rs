@@ -45,7 +45,8 @@ pub mod expander {
     pub const EPD_OE: Pin = Pin::new(1, 0);
     /// Panel gate driver output mode (output).
     pub const EPD_MODE: Pin = Pin::new(1, 1);
-    /// The user button S3, active low (input).
+    /// The user button S3, labelled IO48 on the board (it is not on GPIO48,
+    /// which drives the panel), active low (input).
     pub const BUTTON: Pin = Pin::new(1, 2);
     /// TPS65185 power-up, rising edge starts the rail sequence (output).
     pub const TPS_PWRUP: Pin = Pin::new(1, 3);
