@@ -71,16 +71,16 @@ where
         )
         .into_styled(PrimitiveStyle::with_fill(Gray4::new(level)))
         .draw(target)?;
+        // Black on a white patch: readable on every bar, however dark.
         let label = fmt_buf!(4, "{}", labels[level as usize]);
-        let color = if level < 8 {
-            Gray4::WHITE
-        } else {
-            Gray4::BLACK
-        };
+        let at = Point::new(x + bar_w / 2, bar_top + bar_h - 6);
+        Rectangle::with_center(at - Point::new(0, 10), Size::new(28, 22))
+            .into_styled(PrimitiveStyle::with_fill(Gray4::WHITE))
+            .draw(target)?;
         Text::with_text_style(
             label.as_str(),
-            Point::new(x + bar_w / 2, bar_top + bar_h - 6),
-            MonoTextStyle::new(&FONT_10X20, color),
+            at,
+            text,
             bottom.alignment(Alignment::Center).build(),
         )
         .draw(target)?;

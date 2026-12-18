@@ -56,20 +56,24 @@ pub struct Waveform {
 }
 
 impl Waveform {
-    /// Starting point for ED047TC1 at room temperature. Linear in pulse count,
-    /// which is not linear in perceived gray; calibrate on the device.
+    /// ED047TC1 at room temperature, 24 ms frames. Fitted to a photo of the
+    /// calibration screen: 2 pulses from white give a clear light gray, 4 a
+    /// mid gray, 8 nearly black, 10 and more all the same black. The steps
+    /// are even in perceived lightness, so the light end, where each pulse
+    /// changes the most, gets pulse counts to itself; black has margin for
+    /// colder panels.
     pub const DEFAULT: Waveform = Waveform {
-        pulses: [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
-        clear_frames: 14,
+        pulses: [12, 9, 8, 7, 7, 6, 6, 5, 5, 4, 4, 3, 3, 2, 1, 0],
+        clear_frames: 12,
         mono_frames: 10,
         row_time_us: 12,
         row_period_us: 40,
     };
 
-    /// For measuring the panel: gray level `l` gets 2 × (15 − l) pulses, so
-    /// a full update of the test pattern shows 0, 2, … 30 pulses from white.
+    /// For measuring the panel: gray level `l` gets 15 − l pulses, so a full
+    /// update of the test pattern shows 15, 14, … 0 pulses from white.
     pub const CALIBRATION: Waveform = Waveform {
-        pulses: [30, 28, 26, 24, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0],
+        pulses: [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
         ..Waveform::DEFAULT
     };
 
@@ -330,16 +334,17 @@ mod tests {
     fn full_update_flashes_then_draws_gray() {
         let plan = UpdatePlan::new(UpdateMode::Full, W);
         let c = W.clear_frames as usize;
-        assert_eq!(plan.frame_count(), 3 * c + 15);
+        assert_eq!(plan.frame_count(), 3 * c + W.max_pulses() as usize);
         assert_eq!(plan.lut(0)[0x0f], Action::Lighten);
         assert_eq!(plan.lut(c)[0x0f], Action::Darken);
         assert_eq!(plan.lut(2 * c)[0x0f], Action::Lighten);
-        // Mid gray (7 → 8 pulses) darkens for exactly 8 frames after the flash.
-        let mid = 0x07;
-        let darkening = (3 * c..plan.frame_count())
-            .filter(|&f| plan.lut(f)[mid] == Action::Darken)
-            .count();
-        assert_eq!(darkening, 8);
+        // Every level darkens for exactly its pulse count after the flash.
+        for (level, &pulses) in W.pulses.iter().enumerate() {
+            let darkening = (3 * c..plan.frame_count())
+                .filter(|&f| plan.lut(f)[level] == Action::Darken)
+                .count();
+            assert_eq!(darkening, pulses as usize, "level {level}");
+        }
         // White never darkens after the flash.
         assert!((3 * c..plan.frame_count()).all(|f| plan.lut(f)[0x0f] == Action::Hold));
     }
@@ -352,9 +357,11 @@ mod tests {
                 .filter(|&f| plan.lut(f)[idx] == action)
                 .count()
         };
-        assert_eq!(total(0xf0, Action::Darken), 15, "white → black");
-        assert_eq!(total(0x0f, Action::Lighten), 15, "black → white");
-        assert_eq!(total(0xa5, Action::Darken), 5, "10 → 5");
+        let black = W.pulses[0] as usize;
+        assert_eq!(total(0xf0, Action::Darken), black, "white → black");
+        assert_eq!(total(0x0f, Action::Lighten), black, "black → white");
+        let (from, to) = (W.pulses[10] as usize, W.pulses[2] as usize);
+        assert_eq!(total(0xa2, Action::Darken), to - from, "10 → 2");
         assert_eq!(
             total(0x77, Action::Darken) + total(0x77, Action::Lighten),
             0,
