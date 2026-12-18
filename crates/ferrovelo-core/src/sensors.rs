@@ -333,9 +333,130 @@ impl Sensors {
     }
 }
 
+/// A sensor's Bluetooth device address: the six bytes as sent over the
+/// air (least significant first), and whether it is a random address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceAddress {
+    pub bytes: [u8; 6],
+    pub random: bool,
+}
+
+/// The sensors the rider uses, one per kind, kept on the card so the board
+/// reconnects to them, and only them, after a restart.
+///
+/// The file is text, one sensor per line, e.g. `power random C0:3C:59:23:1C:5B`
+/// (address written most significant byte first, as phones show it).
+/// Lines starting with `#` and lines that do not parse are ignored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Paired(pub [Option<DeviceAddress>; 3]);
+
+impl Paired {
+    fn name(kind: Kind) -> &'static str {
+        match kind {
+            Kind::Power => "power",
+            Kind::SpeedCadence => "speed_cadence",
+            Kind::HeartRate => "heart_rate",
+        }
+    }
+
+    pub fn parse(text: &str) -> Paired {
+        let mut paired = Paired::default();
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('#') {
+                continue;
+            }
+            let mut words = line.split_whitespace();
+            let (Some(kind), Some(kind_word), Some(addr), None) =
+                (words.next(), words.next(), words.next(), words.next())
+            else {
+                continue;
+            };
+            let Some(kind) = Kind::ALL.into_iter().find(|k| Self::name(*k) == kind) else {
+                continue;
+            };
+            let random = match kind_word {
+                "random" => true,
+                "public" => false,
+                _ => continue,
+            };
+            let mut bytes = [0u8; 6];
+            let mut parts = addr.split(':');
+            let ok = (0..6).rev().all(|i| {
+                parts
+                    .next()
+                    .filter(|p| p.len() == 2)
+                    .and_then(|p| u8::from_str_radix(p, 16).ok())
+                    .map(|b| bytes[i] = b)
+                    .is_some()
+            }) && parts.next().is_none();
+            if ok {
+                paired.0[kind.index()] = Some(DeviceAddress { bytes, random });
+            }
+        }
+        paired
+    }
+
+    pub fn write(&self, out: &mut impl core::fmt::Write) -> core::fmt::Result {
+        out.write_str("# Ferrovelo sensors: delete a line (or the file) to pair another.\n")?;
+        for kind in Kind::ALL {
+            if let Some(a) = self.0[kind.index()] {
+                let b = a.bytes;
+                writeln!(
+                    out,
+                    "{} {} {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                    Self::name(kind),
+                    if a.random { "random" } else { "public" },
+                    b[5],
+                    b[4],
+                    b[3],
+                    b[2],
+                    b[1],
+                    b[0]
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_sensors_round_trip_as_text() {
+        extern crate std;
+        let mut paired = Paired::default();
+        paired.0[Kind::Power.index()] = Some(DeviceAddress {
+            bytes: [0x5b, 0x1c, 0x23, 0x59, 0x3c, 0xc0],
+            random: true,
+        });
+        paired.0[Kind::HeartRate.index()] = Some(DeviceAddress {
+            bytes: [1, 2, 3, 4, 5, 6],
+            random: false,
+        });
+        let mut text = std::string::String::new();
+        paired.write(&mut text).unwrap();
+        assert!(text.contains("power random C0:3C:59:23:1C:5B\n"));
+        assert!(text.contains("heart_rate public 06:05:04:03:02:01\n"));
+        assert_eq!(Paired::parse(&text), paired);
+    }
+
+    #[test]
+    fn bad_sensor_lines_are_ignored() {
+        let text = "power random C0:3C:59:23:1C\n\
+                    cadence random C0:3C:59:23:1C:5B\n\
+                    heart_rate other 00:00:00:00:00:01\n\
+                    speed_cadence public 0G:00:00:00:00:01\n\
+                    \r\n  speed_cadence  public  AA:BB:CC:DD:EE:FF  \r\n";
+        let p = Paired::parse(text);
+        assert_eq!(p.0[Kind::Power.index()], None);
+        assert_eq!(p.0[Kind::HeartRate.index()], None);
+        assert_eq!(
+            p.0[Kind::SpeedCadence.index()].unwrap().bytes,
+            [0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa]
+        );
+    }
 
     #[test]
     fn advert_lists_sensor_services_and_name() {

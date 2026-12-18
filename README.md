@@ -99,8 +99,9 @@ come from the same recording.
 Bluetooth LE sensors connect by themselves: the board scans for power
 meters, speed/cadence sensors and heart-rate straps, and takes the first
 one of each kind it hears close by (a device offering several, like a smart
-trainer, serves them all over one link). Until power-off it reconnects only
-to those. While any is connected, the ride screen adds power (3 s average),
+trainer, serves them all over one link). From then on it connects only to
+those: they are kept in `SENSORS.TXT` on the card (one line per sensor;
+delete a line, or the file, to pair another). While any is connected, the ride screen adds power (3 s average),
 cadence and heart rate, and the GPX gets them per point (Garmin track point
 extension for heart rate and cadence, `<power>` for power). A wheel sensor's
 speed replaces the GNSS speed on screen. Without a sensor at hand,
@@ -128,8 +129,8 @@ cargo run --release                   # builds, flashes and opens the monitor
 5. **Navigation:** GPX routes, map matching, off-route detection, turn cues
    (done in the simulator); next: rerouting to rejoin, elevation profile.
 6. **Recording and sensors:** GPX ride logs, BLE heart-rate, power and
-   cadence sensors, FIT files, battery level (done); next: sleep and power
-   button, remembering sensors across power-offs.
+   cadence sensors (remembered on the card), FIT files, battery level
+   (done); next: sleep and power button.
 7. **Group rides:** riders' positions over LoRa (SX1262) in GPS-timed slots,
    encrypted with a group key; riders shown on the map, regroup and SOS messages.
 

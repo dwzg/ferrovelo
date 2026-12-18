@@ -4,11 +4,14 @@
 //!
 //! Which sensor: the first one heard of each kind with a strong enough
 //! signal, so a sensor on the bike or on the rider wins over one passing by.
-//! Once connected, that sensor is the one reconnected to until power-off.
+//! Once connected, that sensor is the only one used for its kind; the
+//! firmware keeps the choice on the card ([`paired_if_changed`],
+//! [`set_paired`]), so it holds across restarts.
 //! A device offering several kinds (a trainer: power and cadence) serves
 //! them all over one connection.
 
 use core::cell::{Cell, RefCell};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_futures::join::{join, join4};
 use embassy_futures::select::{Either, Either3, select, select3};
@@ -18,7 +21,9 @@ use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_radio::ble::controller::BleConnector;
-use ferrovelo_core::sensors::{Kind, Readings, Sensors, parse_advert, parse_measurement};
+use ferrovelo_core::sensors::{
+    DeviceAddress, Kind, Paired, Readings, Sensors, parse_advert, parse_measurement,
+};
 use log::{info, warn};
 use static_cell::StaticCell;
 use trouble_host::prelude::*;
@@ -71,6 +76,45 @@ static WANTED: Mutex<CriticalSectionRawMutex, Wanted> = Mutex::new(Wanted {
     open: [const { Cell::new(true) }; 3],
     known: [const { Cell::new(None) }; 3],
 });
+
+/// Set when a kind gets served by a device other than the remembered one.
+static PAIRING_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Remembers sensors from an earlier run: only these are connected to for
+/// their kinds. Call before [`run`].
+pub fn set_paired(paired: &Paired) {
+    WANTED.lock(|w| {
+        for kind in Kind::ALL {
+            let address = paired.0[kind.index()].map(|a| Address {
+                kind: if a.random {
+                    AddrKind::RANDOM
+                } else {
+                    AddrKind::PUBLIC
+                },
+                addr: BdAddr::new(a.bytes),
+            });
+            w.known[kind.index()].set(address);
+        }
+    });
+}
+
+/// The sensors to remember, if they changed since the last call.
+pub fn paired_if_changed() -> Option<Paired> {
+    PAIRING_CHANGED.swap(false, Ordering::Relaxed).then(|| {
+        WANTED.lock(|w| {
+            Paired(core::array::from_fn(|i| {
+                w.known[i].get().map(|a| {
+                    let mut bytes = [0; 6];
+                    bytes.copy_from_slice(a.addr.raw());
+                    DeviceAddress {
+                        bytes,
+                        random: a.kind == AddrKind::RANDOM,
+                    }
+                })
+            }))
+        })
+    })
+}
 
 impl Wanted {
     /// Whether the device at `address` should serve `kind`: the kind is
@@ -311,7 +355,11 @@ async fn subscribe(
             drop(client.subscribe(&measurement, false).await?);
             handles[kind.index()] = Some(measurement.handle);
             served[kind.index()] = true;
-            WANTED.lock(|w| w.known[kind.index()].set(Some(address)));
+            WANTED.lock(|w| {
+                if w.known[kind.index()].replace(Some(address)) != Some(address) {
+                    PAIRING_CHANGED.store(true, Ordering::Relaxed);
+                }
+            });
             SENSORS.lock(|s| s.borrow_mut().1[kind.index()] = true);
             info!("BLE: {kind:?} measurements subscribed");
         }

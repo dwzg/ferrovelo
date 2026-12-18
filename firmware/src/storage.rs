@@ -286,6 +286,35 @@ where
         Ok(bytes)
     }
 
+    /// Reads a small file in the card's root directory; `None` if it is not there.
+    pub fn read_root_file(&self, name: &str) -> Result<Option<Vec<u8>>, Error<D::Error>> {
+        let file = match self
+            .volumes
+            .open_file_in_dir(self.root, name, Mode::ReadOnly)
+        {
+            Ok(f) => f,
+            Err(embedded_sdmmc::Error::NotFound) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let len = self.volumes.file_length(file);
+        let read = len.map_err(Error::from).and_then(|len| {
+            let mut bytes = vec![0u8; len as usize];
+            self.read_at(file, 0, &mut bytes).map(|()| bytes)
+        });
+        self.volumes.close_file(file)?;
+        read.map(Some)
+    }
+
+    /// Replaces a small file in the card's root directory.
+    pub fn write_root_file(&self, name: &str, bytes: &[u8]) -> Result<(), Error<D::Error>> {
+        let file =
+            self.volumes
+                .open_file_in_dir(self.root, name, Mode::ReadWriteCreateOrTruncate)?;
+        let written = self.volumes.write(file, bytes);
+        self.volumes.close_file(file)?;
+        Ok(written?)
+    }
+
     pub fn newest_route(&self) -> Result<Option<Vec<u8>>, Error<D::Error>> {
         let Ok(dir) = self.volumes.open_dir(self.root, ROUTE_DIR) else {
             return Ok(None);

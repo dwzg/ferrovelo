@@ -36,6 +36,7 @@ use ferrovelo_core::framebuffer::{BUFFER_LEN, Framebuffer, Rotation};
 use ferrovelo_core::geo::LatLon;
 use ferrovelo_core::gnss::{Fix, FixKind, UtcTime};
 use ferrovelo_core::record::{Log, MOVING_MPS, Recorder, Sample};
+use ferrovelo_core::sensors::Paired;
 use ferrovelo_core::time::Zone;
 use ferrovelo_core::ui::ride::{self, GpsFix, RideData};
 use ferrovelo_core::ui::test_pattern;
@@ -83,6 +84,8 @@ const REDRAW_SECS: u32 = 5;
 const ZONE: Zone = Zone::CET;
 /// Standing still, the map stays put until the position moves this far (m).
 const ANCHOR_M: f32 = 10.0;
+/// The paired sensors, in the card's root directory.
+const SENSORS_FILE: &str = "SENSORS.TXT";
 /// Seconds between fuel gauge readings.
 const BATTERY_SECS: u32 = 30;
 /// Seconds between writes of the ride log to the card: at most this much
@@ -183,12 +186,6 @@ async fn main(spawner: Spawner) -> ! {
             .unwrap(),
         );
     }
-    // Bluetooth sensors, in this thread's executor: the host stack blocks on
-    // the radio's threads, which an interrupt-mode executor would starve.
-    // It runs between display updates; the controller keeps the links.
-    if let Some(ble) = sensors::start(p.BT) {
-        spawner.spawn(sensors::run(ble).unwrap());
-    }
     let mut fixes = gnss::FIX.receiver().unwrap();
 
     // SD card on the SPI bus it shares with LoRa; LoRa's CS stays high.
@@ -237,6 +234,22 @@ async fn main(spawner: Spawner) -> ! {
             None
         }
     };
+
+    // Sensors paired on an earlier ride.
+    if let Some(text) = maps
+        .as_ref()
+        .and_then(|store| store.read_root_file(SENSORS_FILE).ok().flatten())
+    {
+        let paired = Paired::parse(core::str::from_utf8(&text).unwrap_or(""));
+        info!("paired sensors: {paired:?}");
+        sensors::set_paired(&paired);
+    }
+    // Bluetooth sensors, in this thread's executor: the host stack blocks on
+    // the radio's threads, which an interrupt-mode executor would starve.
+    // It runs between display updates; the controller keeps the links.
+    if let Some(ble) = sensors::start(p.BT) {
+        spawner.spawn(sensors::run(ble).unwrap());
+    }
     let mut renderer = Renderer::new();
     // The ride screen is portrait, so screen columns are rows in the
     // panel's memory: area fills write whole runs of bytes.
@@ -363,6 +376,14 @@ async fn main(spawner: Spawner) -> ! {
             data.battery_pct = b.percent;
         }
         data.sensors = sensors::readings();
+        if let (Some(paired), Some(store)) = (sensors::paired_if_changed(), maps.as_ref()) {
+            let mut text = alloc::string::String::new();
+            let _ = paired.write(&mut text);
+            match store.write_root_file(SENSORS_FILE, text.as_bytes()) {
+                Ok(()) => info!("sensors paired: {paired:?}"),
+                Err(e) => warn!("saving the paired sensors: {e:?}"),
+            }
+        }
         let stats = recorder.stats();
         data.distance_m = stats.distance_m as u32;
         data.moving_time_s = stats.moving_s;
