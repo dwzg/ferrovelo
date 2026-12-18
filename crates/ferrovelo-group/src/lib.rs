@@ -28,6 +28,7 @@
 pub mod beacon;
 pub mod crypto;
 pub mod node;
+pub mod settings;
 
 pub use beacon::{Beacon, Flags};
 pub use crypto::GroupKey;

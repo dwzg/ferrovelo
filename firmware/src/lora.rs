@@ -28,6 +28,26 @@ pub const EU_869: Config = Config {
     sync_word: 0x1424,
 };
 
+/// The group ride settings (see `ferrovelo_group::radio`); the module's
+/// reference is a 1.8 V TCXO.
+pub fn group_config() -> Config {
+    use ferrovelo_group::radio;
+    Config {
+        frequency_hz: radio::FREQUENCY_HZ,
+        spreading_factor: radio::SPREADING_FACTOR,
+        bandwidth: match radio::BANDWIDTH_HZ {
+            125_000 => Bandwidth::Khz125,
+            250_000 => Bandwidth::Khz250,
+            _ => Bandwidth::Khz500,
+        },
+        coding_rate: radio::CODING_RATE,
+        preamble: 8,
+        tx_power_dbm: radio::TX_POWER_DBM,
+        tcxo: Some(TcxoVoltage::V1_8),
+        sync_word: radio::SYNC_WORD,
+    }
+}
+
 /// Resets the chip and puts it to sleep: out of reset it idles in standby,
 /// which draws about 0.6 mA.
 pub fn sleep<SPI: embedded_hal::spi::SpiDevice>(mut radio: Radio<SPI>) -> Radio<SPI> {

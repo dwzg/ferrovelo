@@ -4,6 +4,9 @@
 //! L76K (9600 baud) and they look identical, so the task tries both rates.
 //! Both speak NMEA by default, which is all this needs for now.
 
+use core::cell::Cell;
+
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::watch::Watch;
@@ -13,6 +16,7 @@ use esp_hal::peripherals::{GPIO43, GPIO44, UART0};
 use esp_hal::uart::{Config, Uart};
 use ferrovelo_core::gnss::{Fix, LineBuffer, Sentence, verify};
 use ferrovelo_core::record::Sample;
+use ferrovelo_core::time::unix_seconds;
 use log::{info, warn};
 
 /// Latest fix, for any task that wants it.
@@ -21,6 +25,62 @@ pub static FIX: Watch<CriticalSectionRawMutex, Fix, 4> = Watch::new();
 /// One sample per second with a usable fix, for the ride log: none is lost
 /// while the main task is busy redrawing (up to a few seconds).
 pub static SAMPLES: Channel<CriticalSectionRawMutex, Sample, 16> = Channel::new();
+
+/// GNSS time minus the local clock, in ms: see [`now_ms`].
+static OFFSET_MS: Mutex<CriticalSectionRawMutex, Cell<Option<(i64, Instant)>>> =
+    Mutex::new(Cell::new(None));
+
+/// Silence on the UART that separates one second's burst of sentences from
+/// the next.
+const BURST_GAP: Duration = Duration::from_millis(150);
+/// How fast the offset estimate may move later (local clock fast, or a
+/// burst that came early): 1 ms per second, far more than crystals drift.
+const OFFSET_SLEW_PER_S: i64 = 1;
+
+/// GNSS (UTC) time in ms since 1970, to about 10 ms between boards with the
+/// same module; `None` before the first fix.
+///
+/// The receiver starts each second's sentences a fixed time after the
+/// second begins, the same for every board with the module. So the first
+/// byte of each burst marks the second, late by that fixed amount plus the
+/// UART's own delays, which vary; the estimate follows the earliest bursts.
+pub fn now_ms() -> Option<u64> {
+    ms_at(Instant::now())
+}
+
+/// GNSS time at a local instant.
+pub fn ms_at(at: Instant) -> Option<u64> {
+    let (offset, _) = OFFSET_MS.lock(Cell::get)?;
+    Some((at.as_millis() as i64 + offset) as u64)
+}
+
+/// The local instant at a GNSS time.
+pub fn instant_at(gnss_ms: u64) -> Option<Instant> {
+    let (offset, _) = OFFSET_MS.lock(Cell::get)?;
+    Some(Instant::from_millis((gnss_ms as i64 - offset).max(0) as u64))
+}
+
+fn sync(gnss_ms: i64, burst: Instant) {
+    let sample = gnss_ms - burst.as_millis() as i64;
+    OFFSET_MS.lock(|c| {
+        let next = match c.get() {
+            // A burst later than usual says little; an earlier one is closer.
+            Some((old, when)) if (sample - old).abs() < 1_000 => {
+                let slew = (burst - when.min(burst)).as_secs() as i64 * OFFSET_SLEW_PER_S;
+                sample.max(old - slew)
+            }
+            Some((old, _)) => {
+                warn!("GNSS time jumped by {} ms", sample - old);
+                sample
+            }
+            None => {
+                info!("GNSS time: {gnss_ms} ms");
+                sample
+            }
+        };
+        c.set(Some((next, burst)));
+    });
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Module {
@@ -107,6 +167,9 @@ pub async fn run(pins: Pins) {
     let mut lines = LineBuffer::default();
     let mut buf = [0u8; 128];
     let mut was_fixed = false;
+    let byte_us = 10_000_000 / baud as u64;
+    let mut last_rx = Instant::now();
+    let mut burst_start = None;
     loop {
         let n = match uart.read_async(&mut buf).await {
             Ok(n) => n,
@@ -115,10 +178,24 @@ pub async fn run(pins: Pins) {
                 continue;
             }
         };
+        let now = Instant::now();
+        let first = now - Duration::from_micros(n as u64 * byte_us);
+        if first.saturating_duration_since(last_rx) >= BURST_GAP {
+            burst_start = Some(first);
+        }
+        last_rx = now;
         for &b in &buf[..n] {
             let Some(line) = lines.push(b) else { continue };
             let before = fix;
             let update = fix.update(line);
+            if let (Some(t), Some(start)) = (fix.time, burst_start)
+                && fix.time != before.time
+                && fix.position.is_some()
+                && t.year >= 2025
+            {
+                sync(unix_seconds(&t) * 1000 + t.millis as i64, start);
+                burst_start = None;
+            }
             // A new second has begun: the previous one is complete.
             if before.time.is_some()
                 && fix.time.map(|t| (t.hour, t.minute, t.second))

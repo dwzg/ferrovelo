@@ -48,7 +48,7 @@ use ferrovelo_firmware::display::{ControlPins, Panel, bus_config};
 use ferrovelo_firmware::ride::RideFiles;
 use ferrovelo_firmware::storage::{self, MapStore};
 use ferrovelo_firmware::{gnss, sensors};
-use ferrovelo_firmware::{lora, power, spi};
+use ferrovelo_firmware::{group, lora, power, spi};
 use ferrovelo_nav::{Route, Tracker, gpx};
 use ferrovelo_render::Renderer;
 use ferrovelo_render::viewport::{Viewport, World};
@@ -91,6 +91,8 @@ const LORA_PROBE: bool = false;
 const AUTO_SLEEP_SECS: u32 = 30 * 60;
 /// The paired sensors, in the card's root directory.
 const SENSORS_FILE: &str = "SENSORS.TXT";
+/// Group ride settings (see `ferrovelo_group::settings`).
+const GROUP_FILE: &str = "GROUP.TXT";
 /// Seconds between fuel gauge readings.
 const BATTERY_SECS: u32 = 30;
 /// Seconds between writes of the ride log to the card: at most this much
@@ -214,13 +216,14 @@ async fn main(spawner: Spawner) -> ! {
     .with_sck(p.GPIO14)
     .with_mosi(p.GPIO13)
     .with_miso(p.GPIO21);
-    let spi_bus: spi::Bus = RefCell::new(spi);
+    static SPI_BUS: StaticCell<spi::Bus> = StaticCell::new();
+    let spi_bus: &'static spi::Bus = SPI_BUS.init(spi::Bus::new(spi));
     let sd_cs = Output::new(p.GPIO12, Level::High, OutputConfig::default());
     let sd_config = SpiConfig::default().with_mode(SpiMode::_0);
     // Few retries: with no card inserted, the default 50 hold up the boot.
     let card = SdCard::new_with_options(
         spi::SharedDevice::new(
-            &spi_bus,
+            spi_bus,
             sd_cs,
             sd_config.with_frequency(Rate::from_khz(400)),
         ),
@@ -251,20 +254,47 @@ async fn main(spawner: Spawner) -> ! {
         }
     };
 
-    // Kept, so its chip select stays driven high.
-    let _lora = {
-        let radio = lora::Radio::new(
-            spi::SharedDevice::new(&spi_bus, lora_cs, lora::spi_config()),
-            Input::new(p.GPIO47, InputConfig::default()),
-            Output::new(p.GPIO1, Level::High, OutputConfig::default()),
-            Delay::new(),
-        );
-        if LORA_PROBE {
-            lora::probe(radio)
-        } else {
-            lora::sleep(radio)
+    // LoRa: a group ride if GROUP.TXT says so, else asleep.
+    let radio = lora::Radio::new(
+        spi::SharedDevice::new(spi_bus, lora_cs, lora::spi_config()),
+        Input::new(p.GPIO47, InputConfig::default()),
+        Output::new(p.GPIO1, Level::High, OutputConfig::default()),
+        Delay::new(),
+    );
+    let group_text = maps
+        .as_ref()
+        .and_then(|store| store.read_root_file(GROUP_FILE).ok().flatten());
+    let group_settings = group_text
+        .as_deref()
+        .and_then(|t| ferrovelo_group::settings::parse(core::str::from_utf8(t).unwrap_or("")));
+    let in_group = group_settings.is_some();
+    match group_settings {
+        _ if LORA_PROBE => {
+            lora::probe(radio);
         }
-    };
+        Some(settings) => {
+            if settings.passphrase.len() < ferrovelo_group::settings::MIN_PASSPHRASE {
+                warn!("group ride: the passphrase is short; others could guess it from the radio");
+            }
+            let mut name = [b' '; 3];
+            for (d, s) in name.iter_mut().zip(settings.name.bytes()) {
+                *d = s;
+            }
+            gnss_spawner.spawn(
+                group::run(
+                    radio,
+                    Input::new(p.GPIO10, InputConfig::default()),
+                    ferrovelo_group::GroupKey::from_passphrase(settings.passphrase),
+                    name,
+                )
+                .unwrap(),
+            );
+        }
+        None => {
+            // Dropping the pins leaves them as they are: chip select high.
+            lora::sleep(radio);
+        }
+    }
 
     // Sensors paired on an earlier ride.
     if let Some(text) = maps
@@ -466,6 +496,28 @@ async fn main(spawner: Spawner) -> ! {
         // A wheel sensor measures speed better than GNSS, above all slowly.
         if let Some(v) = data.sensors.and_then(|r| r.speed_mps) {
             data.speed_dkmh = (v * 36.0) as u16;
+        }
+        if in_group {
+            group::set_status(ferrovelo_group::Status {
+                position,
+                speed_mps: data.speed_dkmh as f32 / 36.0,
+                heading_deg: bearing as f32,
+                flags: 0,
+                battery_pct: data.battery_pct,
+            });
+            data.group = position.and_then(|me| {
+                let mpp = Viewport::heading_up(
+                    World::from_e7(me.lat_e7, me.lon_e7),
+                    MAP_ZOOM,
+                    bearing,
+                    embedded_graphics::primitives::Rectangle::new(
+                        embedded_graphics::prelude::Point::zero(),
+                        embedded_graphics::prelude::Size::new(540, 540),
+                    ),
+                )
+                .metres_per_pixel();
+                group::view(me, mpp as f32, bearing as f32)
+            });
         }
         // Sleep: BOOT held for two ticks, or no movement for a long time
         // while running on the battery (not on the desk on USB).

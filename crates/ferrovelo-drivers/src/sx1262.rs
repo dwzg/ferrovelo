@@ -24,6 +24,7 @@ mod op {
     pub const WRITE_BUFFER: u8 = 0x0e;
     pub const READ_BUFFER: u8 = 0x1e;
     pub const SET_DIO_IRQ_PARAMS: u8 = 0x08;
+    pub const GET_PACKET_TYPE: u8 = 0x11;
     pub const GET_IRQ_STATUS: u8 = 0x12;
     pub const CLEAR_IRQ_STATUS: u8 = 0x02;
     pub const SET_DIO2_AS_RF_SWITCH: u8 = 0x9d;
@@ -56,6 +57,8 @@ pub mod irq {
     pub const CRC_ERR: u16 = 1 << 6;
     pub const TIMEOUT: u16 = 1 << 9;
     pub const ALL: u16 = 0x03ff;
+    /// Raised on DIO1: anything that ends a transmission or reception.
+    pub const DIO1: u16 = TX_DONE | RX_DONE | HEADER_ERR | CRC_ERR | TIMEOUT;
 }
 
 /// Device error flags (GetDeviceErrors).
@@ -235,6 +238,10 @@ where
     }
 
     fn wait_busy(&mut self) -> Result<(), SPI, P> {
+        // BUSY rises up to 600 ns after the previous command's NSS edge:
+        // looking at once can see it still low, and a command sent then is
+        // lost (packet parameters right after SetStandby, for one).
+        self.delay.delay_us(1);
         // Calibration takes the longest, a few ms; allow 20.
         for _ in 0..2000 {
             if self.busy.is_low().map_err(Error::Pin)? {
@@ -361,9 +368,14 @@ where
         )?;
         self.command(op::SET_BUFFER_BASE_ADDRESS, &[0, 0])?;
         self.write_register(reg::LORA_SYNC_WORD, &config.sync_word.to_be_bytes())?;
-        // IRQs reach the status register only (no DIO line is used).
+        // All IRQs reach the status register; the ends of a transmission
+        // or reception also raise DIO1, so a host can wait on that line.
         let all = irq::ALL.to_be_bytes();
-        self.command(op::SET_DIO_IRQ_PARAMS, &[all[0], all[1], 0, 0, 0, 0, 0, 0])?;
+        let dio1 = irq::DIO1.to_be_bytes();
+        self.command(
+            op::SET_DIO_IRQ_PARAMS,
+            &[all[0], all[1], dio1[0], dio1[1], 0, 0, 0, 0],
+        )?;
         self.config = Some(*config);
         Ok(())
     }
@@ -394,6 +406,14 @@ where
         self.command(op::SET_TX, &[0, 0, 0])
     }
 
+    /// Listens without end: each packet raises [`irq::RX_DONE`] and the
+    /// chip goes on listening.
+    pub fn receive_continuous(&mut self) -> Result<(), SPI, P> {
+        self.packet_params(255)?;
+        self.clear_irq(irq::ALL)?;
+        self.command(op::SET_RX, &[0xff, 0xff, 0xff])
+    }
+
     /// Listens for one packet, for at most `timeout_ms` (0: until one comes).
     pub fn receive(&mut self, timeout_ms: u32) -> Result<(), SPI, P> {
         self.packet_params(255)?;
@@ -402,6 +422,13 @@ where
         let steps = (timeout_ms as u64 * 64).min(0xff_fffe) as u32;
         let t = steps.to_be_bytes();
         self.command(op::SET_RX, &[t[1], t[2], t[3]])
+    }
+
+    /// 0 for (G)FSK, 1 for LoRa: after a reset the chip is back in FSK.
+    pub fn packet_type(&mut self) -> Result<u8, SPI, P> {
+        let mut t = [0; 1];
+        self.read_command(op::GET_PACKET_TYPE, &mut t)?;
+        Ok(t[0])
     }
 
     pub fn irq_status(&mut self) -> Result<u16, SPI, P> {

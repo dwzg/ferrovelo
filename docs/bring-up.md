@@ -122,4 +122,14 @@ chip, reads a register, configures LoRa and sends one 14-byte packet at
   164 ms (SF9, 125 kHz, 4/5, 14 bytes). Reception: RX timeout after 2 s with
   nothing on the air, as it should.
 
-Normal boots reset the chip and put it to sleep.
+- **Wait before looking at BUSY.** BUSY rises up to 600 ns after a
+  command's chip select goes high. Checked at once, it can still read low;
+  the next command then reaches a busy chip and is lost. In the group ride
+  task that dropped the packet length after SetStandby, so every beacon
+  went out 255 bytes long (625 ms on air instead of 123), depending on the
+  build's exact timing. The driver now waits 1 µs first.
+- Group ride beacons (22 dBm, SF9, 250 kHz, 34 bytes): sent exactly 150 ms
+  into the slot, done after 129 ms, also while the main task wrote ride
+  files and redrew the map.
+
+Normal boots without `GROUP.TXT` reset the chip and put it to sleep.

@@ -115,8 +115,18 @@ into deep sleep; pressing BOOT wakes it. On the battery it also sleeps
 after 30 minutes without moving. (While it sleeps, flashing needs the
 bootloader: hold BOOT, press RST.)
 
-Group rides (in progress: protocol and screen done, radio on the board
-next) share every rider's position over LoRa, without phones or a network.
+Group rides share every rider's position over LoRa, without phones or a
+network. To join one, put a `GROUP.TXT` on the card with the group's
+passphrase (the same on every board; long, since it is the key) and up to
+three letters for your name:
+
+```text
+passphrase sunday coffee ride from the bakery
+name ann
+```
+
+Without the file the radio stays asleep. The board starts sending once
+GNSS has a fix (it needs GPS time).
 Each board sends a 34-byte beacon every 10 s, in its own slot of the
 10-second frame, timed from GPS so the boards need not talk to agree on it;
 a slot is taken by listening for a free one, and riders who picked the same
@@ -157,8 +167,8 @@ cargo run --release                   # builds, flashes and opens the monitor
    sleep (done).
 7. **Group rides:** riders' positions over LoRa (SX1262) in GPS-timed slots,
    encrypted with a group key; riders shown on the map, regroup and SOS
-   messages (radio driver, protocol and screen done; next: the radio task in
-   the firmware, a passphrase setting, buttons for SOS and wait).
+   messages (radio, protocol, screen and `GROUP.TXT` done, sending checked
+   on one board; next: buttons for SOS and wait, a test with two boards).
 
 ## License
 
